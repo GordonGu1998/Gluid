@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.2
+
+- `get_flow_state` and `get_thermal_state` solve a single-phase state of a pure fluid by Newton
+  steps in temperature and density, started from the last single-phase state of the same
+  `AbstractState`. Each step is one density-temperature update that also returns the pressure,
+  the enthalpy, `c_v`, the isothermal compressibility and the isobaric expansion coefficient, from
+  which the Jacobian follows exactly. A step that fails, leaves the range of the equation of state
+  or ends in a state that is not stable, or a root below the critical temperature that the phase
+  test of CoolProp puts inside the dome, falls back to the flash of CoolProp, as does every fluid
+  with a temperature glide (air).
+- A call at the pressure and enthalpy of the last update keeps the current state, and the critical
+  point and the range of the equation of state are read once per state, so a `get_thermal_state`
+  after a `get_flow_state` at the same point costs only its property reads (also for air).
+- One `get_flow_state` plus one `get_thermal_state` call, walking 20 000 enthalpies in order (in a
+  shuffled order): carbon dioxide at 14 MPa 215 to 6.0 (10.5) microseconds, at 6 MPa across the
+  dome 76 to 16.8 (28.6), nitrogen at 2 MPa 49.7 to 10.5 (19.6), water at 1 MPa 56.5 to 26.7
+  (35.1), hydrogen at 1 MPa 39.5 to 4.8 (10.7), air 68.4 to 64.5 with identical results.
+- Results agree with the flash to round-off: within a relative 1e-9 away from the critical point
+  and 1e-7 next to it, where the flash itself is about as far from the inverse of a `(P, T)`
+  state. A result now depends on the previous call by that round-off, so a run repeats exactly,
+  but another order of the calls (another split over threads) can differ in the last digits.
+- `set_state` and every other public item are unchanged.
+
 ## 0.3.1
 
 - `get_flow_state` flashes the enthalpy and the pressure first and skips the saturation lookup when

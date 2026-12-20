@@ -34,6 +34,38 @@ unsafe extern "C" {
         length: c_long,
     );
 
+    pub fn AbstractState_update_and_5_out(
+        handle: c_long,
+        pair: c_long,
+        value1: *const f64,
+        value2: *const f64,
+        length: c_long,
+        outputs: *mut c_long,
+        out1: *mut f64,
+        out2: *mut f64,
+        out3: *mut f64,
+        out4: *mut f64,
+        out5: *mut f64,
+        errcode: *mut c_long,
+        message: *mut c_char,
+        message_length: c_long,
+    );
+
+    pub fn AbstractState_specify_phase(
+        handle: c_long,
+        phase: *const c_char,
+        errcode: *mut c_long,
+        message: *mut c_char,
+        length: c_long,
+    );
+
+    pub fn AbstractState_unspecify_phase(
+        handle: c_long,
+        errcode: *mut c_long,
+        message: *mut c_char,
+        length: c_long,
+    );
+
     pub fn AbstractState_keyed_output(
         handle: c_long,
         param: c_long,

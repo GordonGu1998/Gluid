@@ -26,8 +26,9 @@ use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard
 // Import the Raw Interface of the Static CoolProp Library==========================================
 use crate::ffi::{
     AbstractState_factory, AbstractState_first_partial_deriv, AbstractState_first_two_phase_deriv,
-    AbstractState_free, AbstractState_keyed_output, AbstractState_update, get_fluid_param_string,
-    get_fluid_param_string_len, get_input_pair_index, get_param_index,
+    AbstractState_free, AbstractState_keyed_output, AbstractState_specify_phase,
+    AbstractState_unspecify_phase, AbstractState_update, AbstractState_update_and_5_out,
+    get_fluid_param_string, get_fluid_param_string_len, get_input_pair_index, get_param_index,
 };
 
 //==================================================================================================
@@ -63,6 +64,24 @@ const OUTPUT_NAME: [&CStr; 15] = [
     c"ptriple",
     c"Prandtl",
 ];
+
+// Define the Name of the Input Pair of Density and Temperature=====================================
+const DENSITY_TEMPERATURE_NAME: &CStr = c"DmassT_INPUTS";
+
+// Define the Outputs Read with Each Density and Temperature Update=================================
+const NEWTON_OUTPUT_NAME: [&CStr; 5] = [
+    c"P",
+    c"Hmass",
+    c"Cvmass",
+    c"isothermal_compressibility",
+    c"isobaric_expansion_coefficient",
+];
+
+// Define the Names of the Highest Temperature and Pressure of the Equation of State================
+const RANGE_NAME: [&CStr; 2] = [c"Tmax", c"pmax"];
+
+// Define the Phase Imposed on the Density and Temperature Updates==================================
+const GAS_PHASE: &CStr = c"phase_gas";
 
 // Define the Name of the Phase Index That Tells a Two Phase State==================================
 const PHASE_NAME: &CStr = c"Phase";
@@ -282,12 +301,21 @@ struct Keys {
 
     // Define the Key of the Phase Index============================================================
     phase: c_long,
+
+    // Define the Key of the Pair of Density and Temperature========================================
+    density_temperature: c_long,
+
+    // Define the Keys of the Outputs of Each Density and Temperature Update========================
+    newton_output: [c_long; NEWTON_OUTPUT_NAME.len()],
+
+    // Define the Keys of the Highest Temperature and Pressure======================================
+    range: [c_long; RANGE_NAME.len()],
 }
 
 //==================================================================================================
 // Function Name: get_keys
 //   Description: Look up the integer keys of the library once under the exclusive lock
-//     Edit Date: Oct 15th, 2026.
+//     Edit Date: Dec 19th, 2026.
 //==================================================================================================
 fn get_keys() -> Result<&'static Keys, String> {
     // Look Up Every Name Once and Keep the Result==================================================
@@ -298,6 +326,9 @@ fn get_keys() -> Result<&'static Keys, String> {
             pair: [0; PAIR_NAME.len()],
             output: [0; OUTPUT_NAME.len()],
             phase: 0,
+            density_temperature: 0,
+            newton_output: [0; NEWTON_OUTPUT_NAME.len()],
+            range: [0; RANGE_NAME.len()],
         };
         for (key, name) in keys.pair.iter_mut().zip(PAIR_NAME) {
             // Call the Library with a Name That Ends with a Zero===================================
@@ -309,7 +340,20 @@ fn get_keys() -> Result<&'static Keys, String> {
                 ));
             }
         }
-        for (key, name) in keys.output.iter_mut().zip(OUTPUT_NAME) {
+        // Call the Library with a Name That Ends with a Zero=======================================
+        keys.density_temperature =
+            unsafe { get_input_pair_index(DENSITY_TEMPERATURE_NAME.as_ptr()) };
+        if keys.density_temperature < 0 {
+            return Err("CoolProp has no input pair DmassT_INPUTS".to_string());
+        }
+        let private = keys.newton_output.iter_mut().zip(NEWTON_OUTPUT_NAME);
+        for (key, name) in keys
+            .output
+            .iter_mut()
+            .zip(OUTPUT_NAME)
+            .chain(private)
+            .chain(keys.range.iter_mut().zip(RANGE_NAME))
+        {
             // Call the Library with a Name That Ends with a Zero===================================
             *key = unsafe { get_param_index(name.as_ptr()) };
             if *key < 0 {
@@ -424,6 +468,27 @@ pub struct AbstractState {
 
     // Define Whether the Fluid Has a Temperature Glide None until the First Test===================
     glide: Option<bool>,
+
+    // Define the Temperature and Density of the Last Single Phase State as the Newton Start========
+    guess: Option<(f64, f64)>,
+
+    // Define the Fixed Points and the Range of the Fluid None until the First Read=================
+    constants: Option<Constants>,
+}
+
+// Declare the Fixed Points and the Range of the Equation of State of a Fluid=======================
+#[derive(Clone, Copy)]
+pub(crate) struct Constants {
+    // Define the Lowest and Highest Temperature in Kelvin==========================================
+    pub(crate) t_min: f64,
+    pub(crate) t_max: f64,
+
+    // Define the Highest Pressure in Pascal========================================================
+    pub(crate) p_max: f64,
+
+    // Define the Critical Temperature in Kelvin and Pressure in Pascal=============================
+    pub(crate) t_critical: f64,
+    pub(crate) p_critical: f64,
 }
 
 //==================================================================================================
@@ -446,6 +511,8 @@ impl AbstractState {
             fluid,
             update: None,
             glide: None,
+            guess: None,
+            constants: None,
         })
     }
 
@@ -650,6 +717,131 @@ impl AbstractState {
     }
 
     //==============================================================================================
+    // Function Name: get_density_temperature_outputs
+    //   Description: Update from density and temperature and read five outputs at once
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    fn get_density_temperature_outputs(
+        &mut self,
+        rho: f64,
+        t: f64,
+        with_phase: bool,
+    ) -> Result<[f64; 5], String> {
+        // Read the Phase Index in Place of the Expansion Coefficient on Request====================
+        let keys = get_keys()?;
+        let mut outputs = keys.newton_output;
+        if with_phase {
+            outputs[4] = keys.phase;
+        }
+
+        // Update and Read under One Shared Lock====================================================
+        let mut values = [f64::NAN; 5];
+        let [p, h, c_v, kappa, last] = &mut values;
+        let mut buffer = ErrorBuffer::new();
+        let (code, message, length) = buffer.get_parts();
+        {
+            let _guard = get_shared();
+            let handle = self.handle;
+            // Call the Library with a Live Handle and Pointers to One Input and Five Outputs=======
+            unsafe {
+                AbstractState_update_and_5_out(
+                    handle,
+                    keys.density_temperature,
+                    &rho,
+                    &t,
+                    1,
+                    outputs.as_mut_ptr(),
+                    p,
+                    h,
+                    c_v,
+                    kappa,
+                    last,
+                    code,
+                    message,
+                    length,
+                )
+            };
+        }
+        self.update = None;
+
+        // Replace a State Whose Update Failed with a New One=======================================
+        let result = buffer.get_result();
+        if result.is_err() || values.iter().any(|value| !value.is_finite()) {
+            self.reset_handle()?;
+            result?;
+            return Err(format!(
+                "CoolProp has no state at density {rho} and temperature {t}"
+            ));
+        }
+        Ok(values)
+    }
+
+    //==============================================================================================
+    // Function Name: set_gas_phase
+    //   Description: Impose the gas phase on later updates or release it
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    fn set_gas_phase(&mut self, imposed: bool) -> Result<(), String> {
+        let mut buffer = ErrorBuffer::new();
+        let (code, message, length) = buffer.get_parts();
+        {
+            let _guard = get_shared();
+            let handle = self.handle;
+            // Call the Library with a Live Handle a Name That Ends with a Zero and the Buffer======
+            unsafe {
+                if imposed {
+                    AbstractState_specify_phase(handle, GAS_PHASE.as_ptr(), code, message, length)
+                } else {
+                    AbstractState_unspecify_phase(handle, code, message, length)
+                }
+            };
+        }
+
+        // Replace a State That Keeps an Imposed Phase with a New One===============================
+        let result = buffer.get_result();
+        if result.is_err() && !imposed {
+            self.reset_handle()?;
+        }
+        result
+    }
+
+    //==============================================================================================
+    // Function Name: get_constants
+    //   Description: Read the fixed points and the range of the fluid once per state
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    pub(crate) fn get_constants(&mut self) -> Result<Constants, String> {
+        // Return the Stored Constants of an Earlier Read===========================================
+        if let Some(constants) = self.constants {
+            return Ok(constants);
+        }
+
+        // Read the Range of the Equation of State and the Critical Point===========================
+        let keys = get_keys()?;
+        let constants = Constants {
+            t_min: self.get_output(Output::MinTemperature)?,
+            t_max: self.get_keyed(keys.range[0])?,
+            p_max: self.get_keyed(keys.range[1])?,
+            t_critical: self.get_output(Output::CriticalTemperature)?,
+            p_critical: self.get_output(Output::CriticalPressure)?,
+        };
+        self.constants = Some(constants);
+        Ok(constants)
+    }
+
+    //==============================================================================================
+    // Function Name: reset_handle
+    //   Description: Replace the handle with a new state of the fluid without an update
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    fn reset_handle(&mut self) -> Result<(), String> {
+        let fresh = get_handle(&self.fluid)?;
+        free_handle(std::mem::replace(&mut self.handle, fresh));
+        self.update = None;
+        Ok(())
+    }
+
+    //==============================================================================================
     // Function Name: get_input
     //   Description: Return the output that was an input of the last update
     //     Edit Date: Oct 15th, 2026.
@@ -675,12 +867,14 @@ impl Clone for AbstractState {
     //==============================================================================================
     // Function Name: clone
     //   Description: Create a new state of the fluid in the same state as the original
-    //     Edit Date: Oct 15th, 2026.
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     fn clone(&self) -> Self {
         let name = self.fluid.to_string_lossy();
         let mut copy = Self::new(&name).expect("the fluid of a valid state exists");
         copy.glide = self.glide;
+        copy.guess = self.guess;
+        copy.constants = self.constants;
         if let Some(update) = self.update {
             copy.set_state(update.pair, update.value1, update.value2)
                 .expect("the last update of a valid state is valid");

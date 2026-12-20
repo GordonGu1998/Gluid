@@ -2,7 +2,7 @@
 // Import
 //==================================================================================================
 // Import the State and Its Enumerations from the Crate Root========================================
-use crate::{AbstractState, Output, Pair, Variable};
+use crate::{AbstractState, Constants, Output, PHASE_TWO_PHASE, Pair, Update, Variable};
 
 //==================================================================================================
 // Constants
@@ -27,6 +27,12 @@ const LIMIT_ATTEMPTS: usize = 4;
 
 // Define the Temperature Ratio to the Critical Point above Which a Fluid with a Glide Is a Gas=====
 const GLIDE_HOT_RATIO: f64 = 1.1;
+
+// Define the Most Updates of One Newton Solution from the Last State===============================
+const NEWTON_UPDATES: usize = 8;
+
+// Define the Relative Newton Step of Temperature and Density That Ends the Solution================
+const NEWTON_TOLERANCE: f64 = 1.0e-11;
 
 //==================================================================================================
 // Types
@@ -374,11 +380,11 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_region
     //   Description: Classify a state as single phase or two phase from its pressure and enthalpy
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     fn get_region(&mut self, pressure: f64, enthalpy: f64) -> Result<Region, String> {
         // Skip the Saturation Lookup Where No Liquid Vapor Equilibrium Exists======================
-        if pressure >= self.get_output(Output::CriticalPressure)? {
+        if pressure >= self.get_constants()?.p_critical {
             return Ok(Region::SinglePhase);
         }
 
@@ -436,7 +442,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_hot_flow_state
     //   Description: Flash a state and return its flow state if it lies above the dome
-    //     Edit Date: Nov 24th, 2026.
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     fn get_hot_flow_state(
         &mut self,
@@ -455,7 +461,7 @@ impl AbstractState {
         let limited = self.set_enthalpy_pressure(enthalpy, pressure).ok()?;
 
         // Accept Only a Temperature above the Critical Point Plus the Margin=======================
-        let t_critical = self.get_output(Output::CriticalTemperature).ok()?;
+        let t_critical = self.get_constants().ok()?.t_critical;
         if self.get_output(Output::Temperature).ok()? <= ratio * t_critical {
             return None;
         }
@@ -513,7 +519,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_saturation_slope
     //   Description: Calculate the density slope at constant enthalpy from saturated properties
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     fn get_saturation_slope(
         &mut self,
@@ -522,7 +528,7 @@ impl AbstractState {
         saturation: &Saturation,
     ) -> Result<f64, String> {
         // Step Both Ways around the Pressure and Stay Below the Critical Pressure==================
-        let critical = self.get_output(Output::CriticalPressure)?;
+        let critical = self.get_constants()?.p_critical;
         let step = (SLOPE_STEP_RATIO * pressure).min(0.5 * (critical - pressure));
 
         // Read the Saturated Enthalpies and Specific Volumes on Both Sides=========================
@@ -554,19 +560,44 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: set_enthalpy_pressure
     //   Description: Flash the enthalpy and pressure and limit a refused enthalpy to the range
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     pub(crate) fn set_enthalpy_pressure(
         &mut self,
         enthalpy: f64,
         pressure: f64,
     ) -> Result<bool, String> {
+        // Keep the Current State When the Last Update Had the Same Inputs==========================
+        let same = Some((Pair::EnthalpyPressure, enthalpy, pressure));
+        if self
+            .update
+            .map(|last| (last.pair, last.value1, last.value2))
+            == same
+        {
+            return Ok(false);
+        }
+
+        // Solve from the Last Single Phase State before the Flash of the Library===================
+        if self.set_guessed_state(enthalpy, pressure) {
+            return Ok(false);
+        }
+
         // Move a Refused Enthalpy inside the Edge the Flash Names and Try Again====================
         let mut value = enthalpy;
         let mut limited = false;
         for attempt in 0..LIMIT_ATTEMPTS {
             match self.set_state(Pair::EnthalpyPressure, value, pressure) {
-                Ok(()) => return Ok(limited),
+                Ok(()) => {
+                    // Keep the Temperature and Density of an Unlimited State to Start the Next-----
+                    self.guess = match (
+                        self.get_output(Output::Temperature),
+                        self.get_output(Output::Density),
+                    ) {
+                        (Ok(t), Ok(rho)) if !limited => Some((t, rho)),
+                        _ => None,
+                    };
+                    return Ok(limited);
+                }
                 Err(message) => match get_limited_enthalpy(&message, value) {
                     Some(edge) if attempt + 1 < LIMIT_ATTEMPTS => {
                         limited = true;
@@ -577,6 +608,102 @@ impl AbstractState {
             }
         }
         unreachable!("The loop returns at its last attempt")
+    }
+
+    //==============================================================================================
+    // Function Name: set_guessed_state
+    //   Description: Solve the enthalpy and pressure by Newton steps from the last single state
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    fn set_guessed_state(&mut self, enthalpy: f64, pressure: f64) -> bool {
+        // Keep the Flash of the Library without a Guess or for a Fluid with a Glide================
+        let Some(guess) = self.guess else {
+            return false;
+        };
+        if self.get_glide() != Ok(false) {
+            return false;
+        }
+
+        // Keep the Flash beyond the Highest Pressure or If the Phase Cannot Be Imposed=============
+        let Ok(constants) = self.get_constants() else {
+            return false;
+        };
+        if pressure > constants.p_max || self.set_gas_phase(true).is_err() {
+            return false;
+        }
+
+        // Solve and Release the Imposed Phase Whatever the Outcome=================================
+        let solved = self.get_newton_state(enthalpy, pressure, guess, constants);
+        if self.set_gas_phase(false).is_err() {
+            return false;
+        }
+        let Some((t, rho)) = solved else {
+            return false;
+        };
+
+        // Refuse a Root below the Critical Temperature That the Phase Test Puts in the Dome========
+        if t < constants.t_critical {
+            let Ok([.., phase]) = self.get_density_temperature_outputs(rho, t, true) else {
+                return false;
+            };
+            if phase == PHASE_TWO_PHASE {
+                return false;
+            }
+        }
+
+        // Keep the Solution as the Next Guess and Its Inputs as Those of the Update================
+        self.guess = Some((t, rho));
+        self.update = Some(Update {
+            pair: Pair::EnthalpyPressure,
+            value1: enthalpy,
+            value2: pressure,
+        });
+        true
+    }
+
+    //==============================================================================================
+    // Function Name: get_newton_state
+    //   Description: Step temperature and density until the pressure and enthalpy match
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    fn get_newton_state(
+        &mut self,
+        enthalpy: f64,
+        pressure: f64,
+        (mut t, mut rho): (f64, f64),
+        constants: Constants,
+    ) -> Option<(f64, f64)> {
+        for _ in 0..NEWTON_UPDATES {
+            // Update the State and Refuse One That Is Not Mechanically Stable======================
+            let [p, h, c_v, kappa, beta] =
+                self.get_density_temperature_outputs(rho, t, false).ok()?;
+            let p_rho = 1.0 / (rho * kappa);
+            if !(p_rho > 0.0 && c_v > 0.0) {
+                return None;
+            }
+
+            // Solve the Two Equations Linearized in Temperature and Density========================
+            let p_t = beta / kappa;
+            let h_t = c_v + p_t / rho;
+            let h_rho = (p_rho - t * p_t / rho) / rho;
+            let det = p_t * h_rho - p_rho * h_t;
+            let (f_p, f_h) = (p - pressure, h - enthalpy);
+            let d_t = (f_p * h_rho - f_h * p_rho) / det;
+            let d_rho = (f_h * p_t - f_p * h_t) / det;
+
+            // Return the Evaluated State Once the Step Is below the Tolerance======================
+            if d_t.abs() <= NEWTON_TOLERANCE * t && d_rho.abs() <= NEWTON_TOLERANCE * rho {
+                return Some((t, rho));
+            }
+
+            // Refuse a Step That Leaves the Range of the Equation of State=========================
+            t -= d_t;
+            rho -= d_rho;
+            if !(t > constants.t_min && t < constants.t_max && rho > 0.0) {
+                return None;
+            }
+        }
+        None
     }
 
     //==============================================================================================
@@ -654,8 +781,8 @@ mod tests {
 
     //==============================================================================================
     // Function Name: hot_shortcut_equals_the_lookup_of_the_region
-    //   Description: Check that the shortcut above the dome returns the bits of the lookup
-    //     Edit Date: Nov 24th, 2026.
+    //   Description: Check that the shortcut above the dome matches the lookup of the region
+    //     Edit Date: Dec 19th, 2026.
     //==============================================================================================
     #[test]
     fn hot_shortcut_equals_the_lookup_of_the_region() {
@@ -681,10 +808,25 @@ mod tests {
                     }
                     let enthalpy = state.get_output(Output::Enthalpy).unwrap();
                     for with_slope in [false, true] {
+                        state.guess = None;
                         let by_region =
                             state.get_flow_state_by_region(pressure, enthalpy, with_slope);
+                        state.guess = None;
                         let shortcut = state.get_flow_state(pressure, enthalpy, with_slope);
-                        assert_eq!(by_region, shortcut, "{fluid} {pressure} {t}");
+                        let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
+                        let (a, b) = (by_region.unwrap(), shortcut.unwrap());
+                        let slopes = (
+                            a.density_slope.unwrap_or(0.0),
+                            b.density_slope.unwrap_or(0.0),
+                        );
+                        assert!(
+                            near(a.density, b.density)
+                                && near(a.viscosity, b.viscosity)
+                                && near(slopes.0, slopes.1)
+                                && a.density_slope.is_some() == b.density_slope.is_some()
+                                && a.limited == b.limited,
+                            "{fluid} {pressure} {t}"
+                        );
                     }
                     if state
                         .get_hot_flow_state(pressure, enthalpy, false)
@@ -695,6 +837,109 @@ mod tests {
                 }
             }
             assert!(hot > 0, "{fluid} never took the shortcut");
+        }
+    }
+
+    //==============================================================================================
+    // Function Name: newton_solution_matches_the_flash
+    //   Description: Check that Newton from a near or far last state matches the cold flash
+    //     Edit Date: Dec 19th, 2026.
+    //==============================================================================================
+    #[test]
+    fn newton_solution_matches_the_flash() {
+        for (fluid, p_low, p_high, t_low, t_high) in [
+            ("CO2", 1.0e5, 2.0e7, 220.0, 450.0),
+            ("Nitrogen", 1.0e5, 6.0e6, 70.0, 450.0),
+            ("Methane", 1.0e5, 1.0e7, 100.0, 450.0),
+            ("Hydrogen", 1.0e5, 1.0e7, 20.0, 450.0),
+            ("Helium", 1.0e5, 1.0e6, 3.0, 450.0),
+            ("Water", 1.0e5, 3.0e7, 280.0, 900.0),
+            ("Air", 1.0e5, 6.0e6, 250.0, 450.0),
+        ] {
+            let mut warm = AbstractState::new(fluid).unwrap();
+            let mut cold = AbstractState::new(fluid).unwrap();
+            let p_critical = cold.get_output(Output::CriticalPressure).unwrap();
+            let mut solved = 0;
+            for i in 0..=30 {
+                let pressure = p_low + (p_high - p_low) * (i as f64) / 30.0;
+
+                // Walk the Enthalpies of One Pressure Including the Dome and Its Lines-------------
+                let mut enthalpies = Vec::new();
+                for j in 0..=40 {
+                    let t = t_low + (t_high - t_low) * (j as f64) / 40.0;
+                    if cold
+                        .set_state(Pair::PressureTemperature, pressure, t)
+                        .is_ok()
+                    {
+                        enthalpies.push(cold.get_output(Output::Enthalpy).unwrap());
+                    }
+                }
+                if pressure < p_critical {
+                    for quality in [0.0, 0.5, 1.0] {
+                        if cold
+                            .set_state(Pair::PressureQuality, pressure, quality)
+                            .is_ok()
+                        {
+                            enthalpies.push(cold.get_output(Output::Enthalpy).unwrap());
+                        }
+                    }
+                }
+                enthalpies.sort_by(f64::total_cmp);
+
+                // Append the Same Enthalpies in a Shuffled Order to Start Newton from Far Away-----
+                let mut shuffled = enthalpies.clone();
+                let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+                for k in (1..shuffled.len()).rev() {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    shuffled.swap(k, (x % (k as u64 + 1)) as usize);
+                }
+                enthalpies.extend(shuffled);
+
+                for &enthalpy in &enthalpies {
+                    // Compare the Flow and Thermal States with Those of the Cold Flash-------------
+                    cold.guess = None;
+                    let flow_cold = cold.get_flow_state(pressure, enthalpy, true);
+                    cold.guess = None;
+                    let thermal_cold = cold.get_thermal_state(pressure, enthalpy);
+                    let flow_warm = warm.get_flow_state(pressure, enthalpy, true);
+                    let thermal_warm = warm.get_thermal_state(pressure, enthalpy);
+                    let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
+                    let at = format!("{fluid} {pressure} {enthalpy}");
+                    match (flow_cold, flow_warm) {
+                        (Ok(a), Ok(b)) => {
+                            assert!(near(a.density, b.density), "density {at}");
+                            assert!(near(a.viscosity, b.viscosity), "viscosity {at}");
+                            let (s_a, s_b) = (a.density_slope.unwrap(), b.density_slope.unwrap());
+                            assert!(near(s_a, s_b), "density slope {at}");
+                            assert_eq!(a.limited, b.limited, "limited {at}");
+                        }
+                        (a, b) => assert_eq!(a.is_ok(), b.is_ok(), "flow {at}"),
+                    }
+                    match (thermal_cold, thermal_warm) {
+                        (Ok(a), Ok(b)) => {
+                            assert!(near(a.temperature, b.temperature), "temperature {at}");
+                            assert!(near(a.conductivity, b.conductivity), "conductivity {at}");
+                            assert!(near(a.specific_heat, b.specific_heat), "heat {at}");
+                            let slope = (a.temperature_slope, b.temperature_slope);
+                            assert!(near(slope.0, slope.1), "temperature slope {at}");
+                        }
+                        (a, b) => assert_eq!(a.is_ok(), b.is_ok(), "thermal {at}"),
+                    }
+
+                    // Count the States the Newton Solution Took------------------------------------
+                    let guess = warm.guess;
+                    if guess.is_some() && warm.set_guessed_state(enthalpy, pressure) {
+                        solved += 1;
+                    }
+                }
+            }
+            if fluid == "Air" {
+                assert_eq!(solved, 0, "Air has a glide and keeps the flash");
+            } else {
+                assert!(solved > 0, "{fluid} never took the Newton solution");
+            }
         }
     }
 }

@@ -81,7 +81,7 @@ Add Gluid to `Cargo.toml`:
 
 ```toml
 [dependencies]
-gluid = { git = "https://github.com/GordonGu1998/Gluid", tag = "v0.3.1" }
+gluid = { git = "https://github.com/GordonGu1998/Gluid", tag = "v0.3.2" }
 ```
 
 The first build compiles about 66 C++ files: roughly 30 seconds on 11 cores and a few minutes on
@@ -166,7 +166,10 @@ assert!(slope > 0.0);
 ```
 
 The film fluid properties (new in 0.3.0) take a pressure and a static enthalpy and choose the
-region themselves. A state between the saturated enthalpies is the homogeneous two-phase mixture:
+region themselves. Since 0.3.2 a single-phase state of a pure fluid is solved by Newton steps from
+the last single-phase state of the same `AbstractState`, so calls along a smooth field (one state
+per thread) are several times faster than a fresh flash and agree with it to round-off. A state
+between the saturated enthalpies is the homogeneous two-phase mixture:
 
 ```rust
 use gluid::{AbstractState, Pair};
