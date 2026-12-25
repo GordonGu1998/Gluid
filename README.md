@@ -284,10 +284,13 @@ tool only. Change `TAG` and `COMMIT` in the script, run it, then run `cargo test
 Issues and pull requests are welcome. Before a pull request run:
 
 ```text
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+The tests are a package of their own, [gluid-tests](gluid-tests/README.md), which is never
+published. After a change to the C++ side also run `python3 gluid-tests/sanitize/run.py`.
 
 New code follows the layout of the existing files: section dividers, a header for every function,
 one imperative sentence per comment, and lines of at most 100 characters.

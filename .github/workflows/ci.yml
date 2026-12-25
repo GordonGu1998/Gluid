@@ -30,11 +30,16 @@ jobs:
         run: rustc --version
       - name: Format
         if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Clippy
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Oldest Rust version Gluid promises
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          cargo +1.85.0 test
       - name: Example
         run: cargo run --example properties

@@ -1,0 +1,15 @@
+[package]
+name = "gluid-tests"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Tests of Gluid, kept apart from the library and never published"
+license = "MIT"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dev-dependencies]
+gluid = { path = ".." }

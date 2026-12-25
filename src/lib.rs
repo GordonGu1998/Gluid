@@ -20,15 +20,17 @@ pub use phase::{MeltingLine, MeltingLineKind, Phase, PhaseBoundary, PhaseData, S
 // Import
 //==================================================================================================
 // Import Components from the Standard Library======================================================
-use std::ffi::{CStr, CString, c_char, c_int, c_long};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 // Import the Raw Interface of the Static CoolProp Library==========================================
 use crate::ffi::{
-    AbstractState_factory, AbstractState_first_partial_deriv, AbstractState_first_two_phase_deriv,
-    AbstractState_free, AbstractState_keyed_output, AbstractState_specify_phase,
-    AbstractState_unspecify_phase, AbstractState_update, AbstractState_update_and_5_out,
-    get_fluid_param_string, get_fluid_param_string_len, get_input_pair_index, get_param_index,
+    Batch, get_fluid_param_string, get_fluid_param_string_len, get_input_pair_index,
+    get_param_index, gluid_state_first_partial_deriv, gluid_state_first_two_phase_deriv,
+    gluid_state_free, gluid_state_keyed_output, gluid_state_new, gluid_state_specify_phase,
+    gluid_state_unspecify_phase, gluid_state_update, gluid_state_update_and_5_out,
 };
 
 //==================================================================================================
@@ -95,25 +97,50 @@ const PHASE_TWO_PHASE: f64 = 6.0;
 //==================================================================================================
 // Synchronization
 //==================================================================================================
-// Declare the Lock around the Global State of the Library==========================================
-static LIBRARY: RwLock<()> = RwLock::new(());
+// Declare One Slot of the Lock on a Cache Line of Its Own==========================================
+#[repr(align(128))]
+struct Slot(RwLock<()>);
+
+// Declare the Number of Slots That the Threads Share out among Them================================
+const SLOTS: usize = 64;
+
+// Declare the Lock around the Global State of the Library with One Slot for Each Thread============
+static LIBRARY: [Slot; SLOTS] = [const { Slot(RwLock::new(())) }; SLOTS];
+
+// Declare the Count That Hands the Slots to the Threads============================================
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // Keep the Slot of This Thread=================================================================
+    static SLOT: usize = NEXT_SLOT.fetch_add(1, Ordering::Relaxed) % SLOTS;
+}
 
 //==================================================================================================
 // Function Name: get_shared
-//   Description: Take the lock shared for the calls on one state of a pure fluid
-//     Edit Date: Oct 15th, 2026.
+//   Description: Take the slot of this thread shared for the calls on one state of a pure fluid
+//     Edit Date: Dec 25th, 2026.
 //==================================================================================================
 fn get_shared() -> RwLockReadGuard<'static, ()> {
-    LIBRARY.read().unwrap_or_else(PoisonError::into_inner)
+    let slot = SLOT.with(|&slot| slot);
+    LIBRARY[slot]
+        .0
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 //==================================================================================================
 // Function Name: get_exclusive
-//   Description: Take the lock exclusive for the calls on the global state of the library
-//     Edit Date: Oct 15th, 2026.
+//   Description: Take every slot exclusive for the calls on the global state of the library
+//     Edit Date: Dec 25th, 2026.
 //==================================================================================================
-fn get_exclusive() -> RwLockWriteGuard<'static, ()> {
-    LIBRARY.write().unwrap_or_else(PoisonError::into_inner)
+fn get_exclusive() -> [RwLockWriteGuard<'static, ()>; SLOTS] {
+    // Take the Slots in One Order==================================================================
+    std::array::from_fn(|slot| {
+        LIBRARY[slot]
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    })
 }
 
 //==================================================================================================
@@ -326,26 +353,24 @@ fn build_tables(critical_pressure: c_long) -> Result<(), String> {
     let (code, message, length) = buffer.get_parts();
     let (backend, name) = (BACKEND.as_ptr(), SETUP_FLUID.as_ptr());
     // Call the Library with Names That End with a Zero and with Pointers into the Buffer===========
-    let handle = unsafe { AbstractState_factory(backend, name, code, message, length) };
+    let handle = unsafe { gluid_state_new(backend, name, code, message, length) };
     buffer.get_result()?;
 
     // Read a Critical Value to Build the Settings and Name a Phase to Build the Phase Names========
     let mut buffer = ErrorBuffer::new();
     let (code, message, length) = buffer.get_parts();
     // Call the Library with a Live Handle and with Pointers into the Buffer========================
-    unsafe { AbstractState_keyed_output(handle, critical_pressure, code, message, length) };
+    unsafe { gluid_state_keyed_output(handle, critical_pressure, code, message, length) };
     let mut result = buffer.get_result();
     if result.is_ok() {
         // Call the Library with a Live Handle a Name That Ends with a Zero and the Buffer==========
-        unsafe { AbstractState_specify_phase(handle, GAS_PHASE.as_ptr(), code, message, length) };
+        unsafe { gluid_state_specify_phase(handle, GAS_PHASE.as_ptr(), code, message, length) };
         result = buffer.get_result();
     }
 
     // Free the State Whatever the Outcome==========================================================
-    let mut buffer = ErrorBuffer::new();
-    let (code, message, length) = buffer.get_parts();
-    // Call the Library with a Live Handle and with Pointers into the Buffer========================
-    unsafe { AbstractState_free(handle, code, message, length) };
+    // Call the Library with a Live State That Is Not Used Again====================================
+    unsafe { gluid_state_free(handle) };
     result
 }
 
@@ -449,37 +474,38 @@ pub fn get_fluid_json(fluid: &str) -> Option<String> {
 //==================================================================================================
 // Function Name: get_handle
 //   Description: Create a state of a fluid in the library under the shared lock
-//     Edit Date: Nov 18th, 2026.
+//     Edit Date: Dec 25th, 2026.
 //==================================================================================================
-fn get_handle(fluid: &CStr) -> Result<c_long, String> {
+fn get_handle(fluid: &CStr) -> Result<Handle, String> {
     let mut buffer = ErrorBuffer::new();
     let (code, message, length) = buffer.get_parts();
     let handle = {
         let _guard = get_shared();
         let (backend, name) = (BACKEND.as_ptr(), fluid.as_ptr());
         // Call the Library with Names That End with a Zero and with Pointers into the Buffer=======
-        unsafe { AbstractState_factory(backend, name, code, message, length) }
+        unsafe { gluid_state_new(backend, name, code, message, length) }
     };
     buffer.get_result()?;
-    Ok(handle)
+    NonNull::new(handle).ok_or_else(|| "CoolProp returned no state".to_string())
 }
 
 //==================================================================================================
 // Function Name: free_handle
 //   Description: Free a state in the library under the shared lock
-//     Edit Date: Nov 18th, 2026.
+//     Edit Date: Dec 25th, 2026.
 //==================================================================================================
-fn free_handle(handle: c_long) {
-    let mut buffer = ErrorBuffer::new();
-    let (code, message, length) = buffer.get_parts();
+fn free_handle(handle: Handle) {
     let _guard = get_shared();
-    // Call the Library with a Live Handle and with Pointers into the Buffer========================
-    unsafe { AbstractState_free(handle, code, message, length) };
+    // Call the Library with a Live State That Is Not Used Again====================================
+    unsafe { gluid_state_free(handle.as_ptr()) };
 }
 
 //==================================================================================================
 // State
 //==================================================================================================
+// Declare the Pointer to a State That the Library Holds============================================
+type Handle = NonNull<c_void>;
+
 // Declare the Last Update of a State to Replay It in a Copy and to Return Its Inputs===============
 #[derive(Clone, Copy)]
 struct Update {
@@ -497,7 +523,7 @@ struct Update {
 /// State of one pure fluid. Cloning replays the last update on a new state.
 pub struct AbstractState {
     // Define the Handle of the State in the Library================================================
-    handle: c_long,
+    handle: Handle,
 
     // Define the Name of the Fluid=================================================================
     fluid: CString,
@@ -558,7 +584,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: set_state
     //   Description: Update the state from two inputs in the order of the pair
-    //     Edit Date: Oct 15th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     /// Update the state from two inputs in the order of the pair. A failed update leaves the
     /// state as a new one without an update, because CoolProp refuses every later update of a
@@ -572,7 +598,9 @@ impl AbstractState {
             let _guard = get_shared();
             let handle = self.handle;
             // Call the Library with a Live Handle and with Pointers into the Buffer================
-            unsafe { AbstractState_update(handle, key, value1, value2, code, message, length) };
+            unsafe {
+                gluid_state_update(handle.as_ptr(), key, value1, value2, code, message, length)
+            };
         }
         if let Err(error) = buffer.get_result() {
             // Replace the Handle of the Failed Update with a New One and Report the Failure========
@@ -617,7 +645,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_derivative
     //   Description: Read a first partial derivative of the current single phase state
-    //     Edit Date: Oct 19th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     /// Read the partial derivative of `of` with respect to `wrt` at constant `constant`, in SI
     /// units. The three variables must differ. A two-phase state is refused, because CoolProp
@@ -653,8 +681,8 @@ impl AbstractState {
             let handle = self.handle;
             // Call the Library with a Live Handle and with Pointers into the Buffer================
             unsafe {
-                AbstractState_first_partial_deriv(
-                    handle,
+                gluid_state_first_partial_deriv(
+                    handle.as_ptr(),
                     of_key,
                     wrt_key,
                     constant_key,
@@ -679,7 +707,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_two_phase_slope
     //   Description: Read the density slope at constant enthalpy from the two phase derivative
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     /// Read d(density)/d(pressure) at constant enthalpy of the current two-phase state in s2/m2.
     /// CoolProp assumes one saturation temperature for both phases, so the caller must use it
@@ -705,8 +733,8 @@ impl AbstractState {
             let handle = self.handle;
             // Call the Library with a Live Handle and with Pointers into the Buffer================
             unsafe {
-                AbstractState_first_two_phase_deriv(
-                    handle,
+                gluid_state_first_two_phase_deriv(
+                    handle.as_ptr(),
                     of_key,
                     wrt_key,
                     constant_key,
@@ -741,7 +769,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_keyed
     //   Description: Read a parameter of the current state by its key under the shared lock
-    //     Edit Date: Oct 19th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     fn get_keyed(&mut self, key: c_long) -> Result<f64, String> {
         let mut buffer = ErrorBuffer::new();
@@ -749,7 +777,7 @@ impl AbstractState {
         let value = {
             let _guard = get_shared();
             // Call the Library with a Live Handle and with Pointers into the Buffer================
-            unsafe { AbstractState_keyed_output(self.handle, key, code, message, length) }
+            unsafe { gluid_state_keyed_output(self.handle.as_ptr(), key, code, message, length) }
         };
         buffer.get_result()?;
         Ok(value)
@@ -758,7 +786,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_density_temperature_outputs
     //   Description: Update from density and temperature and read five outputs at once
-    //     Edit Date: Dec 19th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     fn get_density_temperature_outputs(
         &mut self,
@@ -774,51 +802,40 @@ impl AbstractState {
         }
 
         // Update and Read under One Shared Lock====================================================
-        let mut values = [f64::NAN; 5];
-        let [p, h, c_v, kappa, last] = &mut values;
+        let mut batch = Batch {
+            pair: keys.density_temperature,
+            inputs: [rho, t],
+            keys: outputs,
+            values: [f64::NAN; 5],
+        };
         let mut buffer = ErrorBuffer::new();
         let (code, message, length) = buffer.get_parts();
         {
             let _guard = get_shared();
             let handle = self.handle;
-            // Call the Library with a Live Handle and Pointers to One Input and Five Outputs=======
+            // Call the Library with a Live Handle and with Pointers to the Batch and the Buffer====
             unsafe {
-                AbstractState_update_and_5_out(
-                    handle,
-                    keys.density_temperature,
-                    &rho,
-                    &t,
-                    1,
-                    outputs.as_mut_ptr(),
-                    p,
-                    h,
-                    c_v,
-                    kappa,
-                    last,
-                    code,
-                    message,
-                    length,
-                )
+                gluid_state_update_and_5_out(handle.as_ptr(), &mut batch, code, message, length)
             };
         }
         self.update = None;
 
         // Replace a State Whose Update Failed with a New One=======================================
         let result = buffer.get_result();
-        if result.is_err() || values.iter().any(|value| !value.is_finite()) {
+        if result.is_err() || batch.values.iter().any(|value| !value.is_finite()) {
             self.reset_handle()?;
             result?;
             return Err(format!(
                 "CoolProp has no state at density {rho} and temperature {t}"
             ));
         }
-        Ok(values)
+        Ok(batch.values)
     }
 
     //==============================================================================================
     // Function Name: set_gas_phase
     //   Description: Impose the gas phase on later updates or release it
-    //     Edit Date: Dec 19th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     fn set_gas_phase(&mut self, imposed: bool) -> Result<(), String> {
         let mut buffer = ErrorBuffer::new();
@@ -829,9 +846,15 @@ impl AbstractState {
             // Call the Library with a Live Handle a Name That Ends with a Zero and the Buffer======
             unsafe {
                 if imposed {
-                    AbstractState_specify_phase(handle, GAS_PHASE.as_ptr(), code, message, length)
+                    gluid_state_specify_phase(
+                        handle.as_ptr(),
+                        GAS_PHASE.as_ptr(),
+                        code,
+                        message,
+                        length,
+                    )
                 } else {
-                    AbstractState_unspecify_phase(handle, code, message, length)
+                    gluid_state_unspecify_phase(handle.as_ptr(), code, message, length)
                 }
             };
         }
@@ -900,6 +923,15 @@ impl AbstractState {
 }
 
 //==================================================================================================
+// Threads
+//==================================================================================================
+// Send a State between Threads as the Only Owner of Its Object=====================================
+unsafe impl Send for AbstractState {}
+
+// Share a State between Threads as Only Exclusive References Reach Its Object======================
+unsafe impl Sync for AbstractState {}
+
+//==================================================================================================
 // Copy
 //==================================================================================================
 impl Clone for AbstractState {
@@ -929,9 +961,17 @@ impl Drop for AbstractState {
     //==============================================================================================
     // Function Name: drop
     //   Description: Free the state in the library under the shared lock
-    //     Edit Date: Oct 15th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     fn drop(&mut self) {
         free_handle(self.handle);
     }
 }
+
+//==================================================================================================
+// Tests
+//==================================================================================================
+// Read the Tests of the Private Items from the Test Package========================================
+#[cfg(test)]
+#[path = "../gluid-tests/unit/lock.rs"]
+mod tests;

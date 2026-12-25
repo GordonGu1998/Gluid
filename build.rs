@@ -181,6 +181,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-changed=data");
+    println!("cargo:rerun-if-changed=src/state.cpp");
 
     // Find the Folders and Read the Version of the Source==========================================
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest dir"));
@@ -235,6 +236,7 @@ fn main() {
     // Compile the Sources of CoolProp==============================================================
     let mut sources = Vec::new();
     get_sources(&vendor.join("coolprop/src"), &mut sources);
+    sources.push(root.join("src/state.cpp"));
     build.files(&sources);
     build.compile("gluid_coolprop");
 

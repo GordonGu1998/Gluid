@@ -2,6 +2,18 @@
 
 ## 0.3.3
 
+- Property calls on many threads are no longer held back by shared locks. Each state now holds its
+  CoolProp object and calls it directly (`src/state.cpp`), in place of the handle table of
+  CoolProp's C interface and its single mutex. Gluid's own lock keeps one slot per thread, so
+  threads no longer write one shared counter; a lookup of global data takes every slot and still
+  cannot overlap a call on a state. Results do not change and the public items are the same.
+- One `get_flow_state` plus one `get_thermal_state` per enthalpy, shared over 11 threads of an
+  11-core Mac, in thousands of pairs per second (before: at 11 threads, and at the best thread
+  count): carbon dioxide at 14 MPa 1040 (200, 620), at 6 MPa across the dome 350 (108, 235),
+  nitrogen at 2 MPa 785 (112, 415). Air stays at 70, its time goes into the flash itself.
+- Build with Rust 1.85 again. Since 0.3.0 one `if let` chain needed Rust 1.88.
+- The tests are a package of their own, `gluid-tests`, outside the published crate. `cargo test`
+  at the root still runs them.
 - Fix a crash in programs that create their first states, or solve their first states by Newton
   steps, on several threads at once. CoolProp 8.0.0 builds some of its global tables (phase names,
   backends, settings) when they are first used, without any guard, so two threads could build the

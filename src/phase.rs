@@ -323,7 +323,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_phase_data
     //   Description: Read the critical point the triple point and the melting and sublimation lines
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 25th, 2026.
     //==============================================================================================
     /// Read the data of the phase diagram of the fluid.
     ///
@@ -353,9 +353,13 @@ impl AbstractState {
         } else {
             info.melting_line
         };
-        if let (Some(line), Some((t_triple, p_triple))) = (&melting_line, triple)
-            && (line.get_pressure(t_triple) - p_triple).abs() > MELTING_LINE_TOLERANCE * p_triple
-        {
+        let misses_triple_point = match (&melting_line, triple) {
+            (Some(line), Some((t_triple, p_triple))) => {
+                (line.get_pressure(t_triple) - p_triple).abs() > MELTING_LINE_TOLERANCE * p_triple
+            }
+            _ => false,
+        };
+        if misses_triple_point {
             melting_line = None;
         }
 

@@ -19,8 +19,11 @@ const CHILD: &str = "GLUID_FIRST_USE_CHILD";
 // Define the Number of Threads Making Their First Calls at Once====================================
 const THREADS: usize = 8;
 
-// Define the Number of Fresh Processes Since a Race Shows Only in Some of Them=====================
+// Define the Number of Fresh Processes=============================================================
 const PROCESSES: usize = 100;
+
+// Define the Name of the Test That a Child Process Runs============================================
+const NAME: &str = "first_calls_from_many_threads_do_not_crash";
 
 //==================================================================================================
 // Function Name: use_from_many_threads
@@ -41,7 +44,7 @@ fn use_from_many_threads() {
                     .get_output(Output::Enthalpy)
                     .expect("the enthalpy exists");
 
-                // Flash Once and Then Solve from That State So That a Phase Is Imposed=============
+                // Flash Once and Then Solve from That State========================================
                 for pressure in [1.0e6, 1.1e6] {
                     state
                         .get_flow_state(pressure, enthalpy, true)
@@ -69,14 +72,16 @@ fn first_calls_from_many_threads_do_not_crash() {
     let program = env::current_exe().expect("the test has a path");
     for process in 0..PROCESSES {
         let output = Command::new(&program)
-            .args(["--exact", "first_calls_from_many_threads_do_not_crash"])
+            .args(["--exact", NAME])
             .env(CHILD, "1")
             .output()
             .expect("the child process starts");
+        let report = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "process {process} ended with {}",
-            output.status
+            output.status.success() && report.contains("1 passed"),
+            "process {process} ended with {}\n{report}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

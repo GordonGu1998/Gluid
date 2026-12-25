@@ -12,9 +12,13 @@ categories = ["science", "api-bindings"]
 links = "CoolProp"
 build = "build.rs"
 include = [
-    "build.rs", "src", "tests", "examples", "vendor", "data",
+    "build.rs", "src", "examples", "vendor", "data",
     "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md",
 ]
+
+[workspace]
+members = ["gluid-tests"]
+default-members = [".", "gluid-tests"]
 
 [dependencies]
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
