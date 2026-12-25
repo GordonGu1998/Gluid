@@ -43,6 +43,9 @@ const MESSAGE_CAPACITY: usize = 512;
 // Define the Backend of the Library Used for Every Pure Fluid======================================
 const BACKEND: &CStr = c"HEOS";
 
+// Define the Fluid of the State That Builds the Tables of the Library==============================
+const SETUP_FLUID: &CStr = c"Nitrogen";
+
 // Define the Names of the Input Pairs in the Order of the Pair Enumeration=========================
 const PAIR_NAME: [&CStr; 4] = [c"PT_INPUTS", c"HmassP_INPUTS", c"PQ_INPUTS", c"QT_INPUTS"];
 
@@ -313,9 +316,43 @@ struct Keys {
 }
 
 //==================================================================================================
+// Function Name: build_tables
+//   Description: Make the library build the tables it fills on first use without any guard
+//     Edit Date: Dec 25th, 2026.
+//==================================================================================================
+fn build_tables(critical_pressure: c_long) -> Result<(), String> {
+    // Create a State That Builds the Table of the Backends=========================================
+    let mut buffer = ErrorBuffer::new();
+    let (code, message, length) = buffer.get_parts();
+    let (backend, name) = (BACKEND.as_ptr(), SETUP_FLUID.as_ptr());
+    // Call the Library with Names That End with a Zero and with Pointers into the Buffer===========
+    let handle = unsafe { AbstractState_factory(backend, name, code, message, length) };
+    buffer.get_result()?;
+
+    // Read a Critical Value to Build the Settings and Name a Phase to Build the Phase Names========
+    let mut buffer = ErrorBuffer::new();
+    let (code, message, length) = buffer.get_parts();
+    // Call the Library with a Live Handle and with Pointers into the Buffer========================
+    unsafe { AbstractState_keyed_output(handle, critical_pressure, code, message, length) };
+    let mut result = buffer.get_result();
+    if result.is_ok() {
+        // Call the Library with a Live Handle a Name That Ends with a Zero and the Buffer==========
+        unsafe { AbstractState_specify_phase(handle, GAS_PHASE.as_ptr(), code, message, length) };
+        result = buffer.get_result();
+    }
+
+    // Free the State Whatever the Outcome==========================================================
+    let mut buffer = ErrorBuffer::new();
+    let (code, message, length) = buffer.get_parts();
+    // Call the Library with a Live Handle and with Pointers into the Buffer========================
+    unsafe { AbstractState_free(handle, code, message, length) };
+    result
+}
+
+//==================================================================================================
 // Function Name: get_keys
-//   Description: Look up the integer keys of the library once under the exclusive lock
-//     Edit Date: Dec 19th, 2026.
+//   Description: Look up the keys and build the tables of the library once under the exclusive lock
+//     Edit Date: Dec 25th, 2026.
 //==================================================================================================
 fn get_keys() -> Result<&'static Keys, String> {
     // Look Up Every Name Once and Keep the Result==================================================
@@ -365,6 +402,8 @@ fn get_keys() -> Result<&'static Keys, String> {
         if keys.phase < 0 {
             return Err("CoolProp has no phase index".to_string());
         }
+        // Build the Remaining Tables While No Other Call Can Run===================================
+        build_tables(keys.output[Output::CriticalPressure as usize])?;
         Ok(keys)
     });
 

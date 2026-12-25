@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+- Fix a crash in programs that create their first states, or solve their first states by Newton
+  steps, on several threads at once. CoolProp 8.0.0 builds some of its global tables (phase names,
+  backends, settings) when they are first used, without any guard, so two threads could build the
+  same table at the same time. Gluid now builds them once, on one thread and under its exclusive
+  lock, before it creates the first state. Results do not change.
+
 ## 0.3.2
 
 - `get_flow_state` and `get_thermal_state` solve a single-phase state of a pure fluid by Newton
