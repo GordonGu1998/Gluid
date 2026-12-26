@@ -450,7 +450,7 @@ impl AbstractState {
         enthalpy: f64,
         with_slope: bool,
     ) -> Option<FlowState> {
-        // Read the Margin of a Glide before the Flash because the Test Changes the State===========
+        // Read the Margin of a Glide before the Flash Because the Test Changes the State===========
         let ratio = if self.get_glide().ok()? {
             GLIDE_HOT_RATIO
         } else {
