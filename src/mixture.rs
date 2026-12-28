@@ -613,21 +613,24 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: set_guessed_state
     //   Description: Solve the enthalpy and pressure by Newton steps from the last single state
-    //     Edit Date: Dec 19th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     fn set_guessed_state(&mut self, enthalpy: f64, pressure: f64) -> bool {
-        // Keep the Flash of the Library without a Guess or for a Fluid with a Glide================
+        // Keep the Flash of the Library without a Guess============================================
         let Some(guess) = self.guess else {
             return false;
         };
-        if self.get_glide() != Ok(false) {
+        let (Ok(has_glide), Ok(constants)) = (self.get_glide(), self.get_constants()) else {
+            return false;
+        };
+
+        // Keep the Flash for a Fluid with a Glide Unless Its Last State Is Hotter Than the Dome====
+        let t_hot = GLIDE_HOT_RATIO * constants.t_critical;
+        if has_glide && guess.0 <= t_hot {
             return false;
         }
 
         // Keep the Flash beyond the Highest Pressure or If the Phase Cannot Be Imposed=============
-        let Ok(constants) = self.get_constants() else {
-            return false;
-        };
         if pressure > constants.p_max || self.set_gas_phase(true).is_err() {
             return false;
         }
@@ -640,6 +643,11 @@ impl AbstractState {
         let Some((t, rho)) = solved else {
             return false;
         };
+
+        // Refuse a Root of a Fluid with a Glide That Is Not Hotter Than Its Dome===================
+        if has_glide && t <= t_hot {
+            return false;
+        }
 
         // Refuse a Root below the Critical Temperature That the Phase Test Puts in the Dome========
         if t < constants.t_critical {

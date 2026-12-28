@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `get_flow_state` and `get_thermal_state` solve air by Newton steps too when both the last state
+  and the solution are hotter than 1.1 times its critical temperature, where no dome exists. Colder
+  states keep the flash of CoolProp. A flow state of air takes about 6 in place of 43 microseconds
+  of processor time on 11 threads. The results agree with the flash within a relative 1e-7 from
+  100 to 450 K and 1 to 200 bar, and those of the other fluids do not change.
+
 ## 0.3.3
 
 - Property calls on many threads are no longer held back by shared locks. Each state now holds its

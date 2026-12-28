@@ -122,7 +122,7 @@ fn hot_shortcut_equals_the_lookup_of_the_region() {
 //==================================================================================================
 // Function Name: newton_solution_matches_the_flash
 //   Description: Check that Newton from a near or far last state matches the cold flash
-//     Edit Date: Dec 19th, 2026.
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
 fn newton_solution_matches_the_flash() {
@@ -134,11 +134,12 @@ fn newton_solution_matches_the_flash() {
         ("Hydrogen", 1.0e5, 1.0e7, 20.0, 450.0),
         ("Helium", 1.0e5, 1.0e6, 3.0, 450.0),
         ("Water", 1.0e5, 3.0e7, 280.0, 900.0),
-        ("Air", 1.0e5, 6.0e6, 250.0, 450.0),
+        ("Air", 1.0e5, 2.0e7, 100.0, 450.0),
     ] {
         let mut warm = AbstractState::new(fluid).unwrap();
         let mut cold = AbstractState::new(fluid).unwrap();
         let p_critical = cold.get_output(Output::CriticalPressure).unwrap();
+        let t_critical = cold.get_output(Output::CriticalTemperature).unwrap();
         let mut solved = 0;
         for i in 0..=30 {
             let pressure = p_low + (p_high - p_low) * (i as f64) / 30.0;
@@ -212,13 +213,16 @@ fn newton_solution_matches_the_flash() {
                 let guess = warm.guess;
                 if guess.is_some() && warm.set_guessed_state(enthalpy, pressure) {
                     solved += 1;
+
+                    // Check That Air Takes Newton Only Where It Is Hotter Than Its Dome------------
+                    let (t, _) = warm.guess.unwrap();
+                    assert!(
+                        fluid != "Air" || t > GLIDE_HOT_RATIO * t_critical,
+                        "cold {at}"
+                    );
                 }
             }
         }
-        if fluid == "Air" {
-            assert_eq!(solved, 0, "Air has a glide and keeps the flash");
-        } else {
-            assert!(solved > 0, "{fluid} never took the Newton solution");
-        }
+        assert!(solved > 0, "{fluid} never took the Newton solution");
     }
 }
