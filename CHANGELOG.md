@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.4
 
 - `get_flow_state` and `get_thermal_state` now also solve a fluid with a temperature glide by Newton
   steps, when both the last state and the solution are hotter than 1.1 times its critical
