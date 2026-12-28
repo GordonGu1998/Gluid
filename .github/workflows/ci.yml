@@ -17,29 +17,36 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Linux with the oldest Rust, os: ubuntu-latest, oldest: 1.85.0 }
+          - { name: Windows, os: windows-latest }
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain pinned by rust-toolchain.toml
+        if: ${{ !matrix.oldest }}
         run: rustc --version
-      - name: Format
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --all --check
-      - name: Clippy
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Oldest Rust version Gluid promises
+        if: matrix.oldest
+        run: |
+          rustup toolchain install ${{ matrix.oldest }} --profile minimal
+          echo "RUSTUP_TOOLCHAIN=${{ matrix.oldest }}" >> "$GITHUB_ENV"
+      # Clippy needs no compiled CoolProp, which saves one of the slow builds
+      - name: Format and Clippy
+        if: matrix.name == 'Linux'
+        env:
+          GLUID_CHECK_ONLY: 1
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
-      - name: Oldest Rust version Gluid promises
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          rustup toolchain install 1.85.0 --profile minimal
-          cargo +1.85.0 test
       - name: Example
+        if: ${{ !matrix.oldest }}
         run: cargo run --example properties

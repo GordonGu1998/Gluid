@@ -59,6 +59,60 @@ fn viscosity_branches_meet_at_the_switch() {
 }
 
 //==================================================================================================
+// Function Name: assert_near
+//   Description: Check that two values agree within a relative 1e-7
+//     Edit Date: Dec 28th, 2026.
+//==================================================================================================
+#[track_caller]
+fn assert_near(a: f64, b: f64, name: &str, at: &str) {
+    assert!(
+        (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs()),
+        "{name} {at} {a} {b}"
+    );
+}
+
+//==================================================================================================
+// Function Name: assert_same_flow
+//   Description: Check that two ways give the same flow state or that both refuse it
+//     Edit Date: Dec 28th, 2026.
+//==================================================================================================
+#[track_caller]
+fn assert_same_flow(a: Result<FlowState, String>, b: Result<FlowState, String>, at: &str) {
+    let (Ok(a), Ok(b)) = (&a, &b) else {
+        return assert_eq!(a.is_ok(), b.is_ok(), "flow {at}");
+    };
+    assert_near(a.density, b.density, "density", at);
+    assert_near(a.viscosity, b.viscosity, "viscosity", at);
+    assert_eq!(a.density_slope.is_some(), b.density_slope.is_some(), "{at}");
+    if let (Some(a), Some(b)) = (a.density_slope, b.density_slope) {
+        assert_near(a, b, "density slope", at);
+    }
+    assert_eq!(a.limited, b.limited, "limited {at}");
+}
+
+//==================================================================================================
+// Function Name: assert_same_thermal
+//   Description: Check that two ways give the same thermal state or that both refuse it
+//     Edit Date: Dec 28th, 2026.
+//==================================================================================================
+#[track_caller]
+fn assert_same_thermal(a: Result<ThermalState, String>, b: Result<ThermalState, String>, at: &str) {
+    let (Ok(a), Ok(b)) = (&a, &b) else {
+        return assert_eq!(a.is_ok(), b.is_ok(), "thermal {at}");
+    };
+    assert_near(a.temperature, b.temperature, "temperature", at);
+    assert_near(a.conductivity, b.conductivity, "conductivity", at);
+    assert_near(a.specific_heat, b.specific_heat, "heat", at);
+    assert_near(
+        a.temperature_slope,
+        b.temperature_slope,
+        "temperature slope",
+        at,
+    );
+    assert_eq!(a.limited, b.limited, "limited {at}");
+}
+
+//==================================================================================================
 // Function Name: hot_shortcut_equals_the_lookup_of_the_region
 //   Description: Check that the shortcut above the dome matches the lookup of the region
 //     Edit Date: Dec 28th, 2026.
@@ -87,42 +141,21 @@ fn hot_shortcut_equals_the_lookup_of_the_region() {
                     continue;
                 }
                 let enthalpy = state.get_output(Output::Enthalpy).unwrap();
+                let at = format!("{fluid} {pressure} {t}");
                 for with_slope in [false, true] {
                     state.guess = None;
                     let by_region = state.get_flow_state_by_region(pressure, enthalpy, with_slope);
                     state.guess = None;
                     let shortcut = state.get_flow_state(pressure, enthalpy, with_slope);
-                    let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
-                    let (a, b) = (by_region.unwrap(), shortcut.unwrap());
-                    let slopes = (
-                        a.density_slope.unwrap_or(0.0),
-                        b.density_slope.unwrap_or(0.0),
-                    );
-                    assert!(
-                        near(a.density, b.density)
-                            && near(a.viscosity, b.viscosity)
-                            && near(slopes.0, slopes.1)
-                            && a.density_slope.is_some() == b.density_slope.is_some()
-                            && a.limited == b.limited,
-                        "{fluid} {pressure} {t}"
-                    );
+                    assert!(by_region.is_ok(), "{at}");
+                    assert_same_flow(by_region, shortcut, &at);
                 }
-
-                // Compare the Thermal States of the Two Ways---------------------------------------
                 state.guess = None;
                 let by_region = state.get_thermal_state_by_region(pressure, enthalpy);
                 state.guess = None;
                 let shortcut = state.get_thermal_state(pressure, enthalpy);
-                let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
-                let (a, b) = (by_region.unwrap(), shortcut.unwrap());
-                assert!(
-                    near(a.conductivity, b.conductivity)
-                        && near(a.specific_heat, b.specific_heat)
-                        && near(a.temperature, b.temperature)
-                        && near(a.temperature_slope, b.temperature_slope)
-                        && a.limited == b.limited,
-                    "thermal {fluid} {pressure} {t}"
-                );
+                assert!(by_region.is_ok(), "{at}");
+                assert_same_thermal(by_region, shortcut, &at);
 
                 // Count the States That Took the Shortcut------------------------------------------
                 state.guess = None;
@@ -206,28 +239,11 @@ fn newton_solution_matches_the_flash() {
                 let thermal_cold = cold.get_thermal_state(pressure, enthalpy);
                 let flow_warm = warm.get_flow_state(pressure, enthalpy, true);
                 let thermal_warm = warm.get_thermal_state(pressure, enthalpy);
-                let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
                 let at = format!("{fluid} {pressure} {enthalpy}");
-                match (flow_cold, flow_warm) {
-                    (Ok(a), Ok(b)) => {
-                        assert!(near(a.density, b.density), "density {at}");
-                        assert!(near(a.viscosity, b.viscosity), "viscosity {at}");
-                        let (s_a, s_b) = (a.density_slope.unwrap(), b.density_slope.unwrap());
-                        assert!(near(s_a, s_b), "density slope {at}");
-                        assert_eq!(a.limited, b.limited, "limited {at}");
-                    }
-                    (a, b) => assert_eq!(a.is_ok(), b.is_ok(), "flow {at}"),
-                }
-                match (thermal_cold, thermal_warm) {
-                    (Ok(a), Ok(b)) => {
-                        assert!(near(a.temperature, b.temperature), "temperature {at}");
-                        assert!(near(a.conductivity, b.conductivity), "conductivity {at}");
-                        assert!(near(a.specific_heat, b.specific_heat), "heat {at}");
-                        let slope = (a.temperature_slope, b.temperature_slope);
-                        assert!(near(slope.0, slope.1), "temperature slope {at}");
-                    }
-                    (a, b) => assert_eq!(a.is_ok(), b.is_ok(), "thermal {at}"),
-                }
+                let has_slope = flow_warm.iter().all(|flow| flow.density_slope.is_some());
+                assert!(has_slope, "no slope {at}");
+                assert_same_flow(flow_cold, flow_warm, &at);
+                assert_same_thermal(thermal_cold, thermal_warm, &at);
 
                 // Count the States the Newton Solution Took----------------------------------------
                 let guess = warm.guess;

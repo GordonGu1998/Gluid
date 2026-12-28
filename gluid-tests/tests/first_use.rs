@@ -58,7 +58,7 @@ fn use_from_many_threads() {
 //==================================================================================================
 // Function Name: first_calls_from_many_threads_do_not_crash
 //   Description: Run this test again in fresh processes and check that each of them succeeds
-//     Edit Date: Dec 25th, 2026.
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
 fn first_calls_from_many_threads_do_not_crash() {
@@ -68,7 +68,7 @@ fn first_calls_from_many_threads_do_not_crash() {
         return;
     }
 
-    // Start the Child Processes One after Another==================================================
+    // Start the Child Processes One after Another Since Busy Cores Hide the Crash==================
     let program = env::current_exe().expect("the test has a path");
     for process in 0..PROCESSES {
         let output = Command::new(&program)

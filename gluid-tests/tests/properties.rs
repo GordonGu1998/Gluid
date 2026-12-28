@@ -31,13 +31,16 @@ fn version_is_the_vendored_one() {
 }
 
 //==================================================================================================
-// Function Name: nitrogen_transport_and_heat_capacity
-//   Description: Check the conductivity and the heat capacity of nitrogen at 2 MPa and 300 K
-//     Edit Date: Oct 19th, 2026.
+// Function Name: nitrogen_values_and_inputs
+//   Description: Check the inputs and outputs of nitrogen and the flash back to its temperature
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
-fn nitrogen_transport_and_heat_capacity() {
+fn nitrogen_values_and_inputs() {
+    // Expect the Inputs Back Exactly and the Known Transport and Heat Capacity=====================
     let mut state = get_nitrogen();
+    assert_eq!(state.get_output(Output::Pressure).unwrap(), 2.0e6);
+    assert_eq!(state.get_output(Output::Temperature).unwrap(), 300.0);
     let conductivity = state.get_output(Output::Conductivity).unwrap();
     let specific_heat = state.get_output(Output::SpecificHeat).unwrap();
     assert!(
@@ -45,28 +48,8 @@ fn nitrogen_transport_and_heat_capacity() {
         "{conductivity}"
     );
     assert!((specific_heat - 1072.14).abs() < 0.01, "{specific_heat}");
-}
 
-//==================================================================================================
-// Function Name: inputs_come_back_as_given
-//   Description: Check that the inputs of an update are returned exactly as given
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn inputs_come_back_as_given() {
-    let mut state = get_nitrogen();
-    assert_eq!(state.get_output(Output::Pressure).unwrap(), 2.0e6);
-    assert_eq!(state.get_output(Output::Temperature).unwrap(), 300.0);
-}
-
-//==================================================================================================
-// Function Name: enthalpy_and_pressure_return_the_temperature
-//   Description: Check the enthalpy and pressure flash against the temperature of the start
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn enthalpy_and_pressure_return_the_temperature() {
-    let mut state = get_nitrogen();
+    // Flash from the Enthalpy and Expect the Same State============================================
     let enthalpy = state.get_output(Output::Enthalpy).unwrap();
     let density = state.get_output(Output::Density).unwrap();
     state
@@ -78,13 +61,29 @@ fn enthalpy_and_pressure_return_the_temperature() {
 }
 
 //==================================================================================================
-// Function Name: carbon_dioxide_saturation
-//   Description: Check the saturation temperature and the critical pressure of carbon dioxide
-//     Edit Date: Oct 19th, 2026.
+// Function Name: carbon_dioxide_fixed_points_and_saturation
+//   Description: Check the critical and triple points and the saturation of carbon dioxide
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
-fn carbon_dioxide_saturation() {
+fn carbon_dioxide_fixed_points_and_saturation() {
+    // Check the Fixed Points=======================================================================
     let mut state = AbstractState::new("CO2").unwrap();
+    for (output, expected, tolerance) in [
+        (Output::CriticalPressure, 7.3773e6, 1e-4),
+        (Output::CriticalTemperature, 304.1282, 1e-5),
+        (Output::TripleTemperature, 216.592, 1e-5),
+        (Output::MinTemperature, 216.592, 1e-5),
+        (Output::TriplePressure, 517_964.0, 1e-5),
+    ] {
+        let value = state.get_output(output).unwrap();
+        assert!(
+            (value / expected - 1.0).abs() < tolerance,
+            "{output:?} {value}"
+        );
+    }
+
+    // Check the Saturated Liquid and Vapor=========================================================
     state.set_state(Pair::PressureQuality, 5.0e6, 0.0).unwrap();
     let liquid = state.get_output(Output::Density).unwrap();
     let temperature = state.get_output(Output::Temperature).unwrap();
@@ -92,32 +91,22 @@ fn carbon_dioxide_saturation() {
     let vapor = state.get_output(Output::Density).unwrap();
     assert!((temperature - 287.4339).abs() < 1e-3, "{temperature}");
     assert!(liquid > vapor);
-    let critical = state.get_output(Output::CriticalPressure).unwrap();
-    assert!((critical / 7.3773e6 - 1.0).abs() < 1e-4, "{critical}");
 }
 
 //==================================================================================================
-// Function Name: clone_replays_the_last_update
-//   Description: Check that a clone of a state gives the same density
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn clone_replays_the_last_update() {
-    let mut state = get_nitrogen();
-    let mut copy = state.clone();
-    assert_eq!(
-        state.get_output(Output::Density).unwrap(),
-        copy.get_output(Output::Density).unwrap()
-    );
-}
-
-//==================================================================================================
-// Function Name: clone_works_at_the_critical_pressure
-//   Description: Check the clone of a state whose flash fails at the critical pressure
+// Function Name: clone_holds_the_same_state
+//   Description: Check the clone of a plain state and of one whose flash fails at the critical
 //     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
-fn clone_works_at_the_critical_pressure() {
+fn clone_holds_the_same_state() {
+    // Expect the Clone of a Plain State to Agree Exactly===========================================
+    let mut state = get_nitrogen();
+    assert_eq!(
+        state.clone().get_output(Output::Density).unwrap(),
+        state.get_output(Output::Density).unwrap()
+    );
+
     for fluid in ["Nitrogen", "CO2", "Water", "Air"] {
         // Walk to the Critical Pressure from a Hot State below It==================================
         let mut state = AbstractState::new(fluid).unwrap();
@@ -201,52 +190,59 @@ fn get_states() -> Vec<AbstractState> {
 }
 
 //==================================================================================================
-// Function Name: density_derivative_matches_the_identity
-//   Description: Check the density slope at constant enthalpy against the thermodynamic identity
-//     Edit Date: Oct 19th, 2026.
+// Function Name: derivatives_match_the_identities
+//   Description: Check the derivatives and the Prandtl number against thermodynamic identities
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
-fn density_derivative_matches_the_identity() {
+fn derivatives_match_the_identities() {
     for mut state in get_states() {
+        let pressure = state.get_output(Output::Pressure).unwrap();
+        let enthalpy = state.get_output(Output::Enthalpy).unwrap();
         let rho = state.get_output(Output::Density).unwrap();
         let kappa = state.get_output(Output::IsothermalCompressibility).unwrap();
         let beta = state.get_output(Output::IsobaricExpansion).unwrap();
         let c_p = state.get_output(Output::SpecificHeat).unwrap();
         let t = state.get_output(Output::Temperature).unwrap();
-        let identity = rho * kappa + beta * (1.0 - t * beta) / c_p;
-        let derivative = state
-            .get_derivative(Variable::Density, Variable::Pressure, Variable::Enthalpy)
-            .unwrap();
-        assert!(
-            (derivative / identity - 1.0).abs() < 1e-8,
-            "{derivative} {identity}"
-        );
-    }
-}
+        let mu = state.get_output(Output::Viscosity).unwrap();
+        let k = state.get_output(Output::Conductivity).unwrap();
+        let prandtl = state.get_output(Output::Prandtl).unwrap();
+        assert!((prandtl / (c_p * mu / k) - 1.0).abs() < 1e-10, "{prandtl}");
 
-//==================================================================================================
-// Function Name: enthalpy_derivatives_match_the_closed_forms
-//   Description: Check the density and temperature slopes with the enthalpy at constant pressure
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn enthalpy_derivatives_match_the_closed_forms() {
-    for mut state in get_states() {
-        let rho = state.get_output(Output::Density).unwrap();
-        let beta = state.get_output(Output::IsobaricExpansion).unwrap();
-        let c_p = state.get_output(Output::SpecificHeat).unwrap();
-        let rho_h = state
-            .get_derivative(Variable::Density, Variable::Enthalpy, Variable::Pressure)
-            .unwrap();
-        let t_h = state
-            .get_derivative(
-                Variable::Temperature,
-                Variable::Enthalpy,
-                Variable::Pressure,
-            )
-            .unwrap();
-        assert!((rho_h / (-rho * beta / c_p) - 1.0).abs() < 1e-8, "{rho_h}");
-        assert!((t_h * c_p - 1.0).abs() < 1e-8, "{t_h}");
+        // Check the Slopes after the First Update and after an Enthalpy Flash======================
+        for flashed in [false, true] {
+            if flashed {
+                state
+                    .set_state(Pair::EnthalpyPressure, enthalpy, pressure)
+                    .unwrap();
+            }
+            for (of, wrt, constant, expected) in [
+                (
+                    Variable::Density,
+                    Variable::Pressure,
+                    Variable::Enthalpy,
+                    rho * kappa + beta * (1.0 - t * beta) / c_p,
+                ),
+                (
+                    Variable::Density,
+                    Variable::Enthalpy,
+                    Variable::Pressure,
+                    -rho * beta / c_p,
+                ),
+                (
+                    Variable::Temperature,
+                    Variable::Enthalpy,
+                    Variable::Pressure,
+                    1.0 / c_p,
+                ),
+            ] {
+                let slope = state.get_derivative(of, wrt, constant).unwrap();
+                assert!(
+                    (slope / expected - 1.0).abs() < 1e-8,
+                    "{of:?} {wrt:?} {flashed} {slope} {expected}"
+                );
+            }
+        }
     }
 }
 
@@ -668,60 +664,4 @@ fn saturation_line_is_recognized() {
     let p_saturation = state.get_output(Output::Pressure).unwrap();
     assert!(state.is_on_saturation_line(p_saturation, 100.0));
     assert!(!state.is_on_saturation_line(1.5 * p_saturation, 100.0));
-}
-
-//==================================================================================================
-// Function Name: prandtl_number_matches_its_definition
-//   Description: Check the Prandtl number against the heat capacity viscosity and conductivity
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn prandtl_number_matches_its_definition() {
-    for mut state in get_states() {
-        let c_p = state.get_output(Output::SpecificHeat).unwrap();
-        let mu = state.get_output(Output::Viscosity).unwrap();
-        let k = state.get_output(Output::Conductivity).unwrap();
-        let prandtl = state.get_output(Output::Prandtl).unwrap();
-        assert!((prandtl / (c_p * mu / k) - 1.0).abs() < 1e-10, "{prandtl}");
-    }
-}
-
-//==================================================================================================
-// Function Name: carbon_dioxide_fixed_points
-//   Description: Check the critical and triple points of carbon dioxide
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn carbon_dioxide_fixed_points() {
-    let mut state = AbstractState::new("CO2").unwrap();
-    for (output, expected) in [
-        (Output::CriticalTemperature, 304.1282),
-        (Output::TripleTemperature, 216.592),
-        (Output::MinTemperature, 216.592),
-        (Output::TriplePressure, 517_964.0),
-    ] {
-        let value = state.get_output(output).unwrap();
-        assert!((value / expected - 1.0).abs() < 1e-5, "{output:?} {value}");
-    }
-}
-
-//==================================================================================================
-// Function Name: derivative_follows_an_enthalpy_flash
-//   Description: Check that a derivative after an enthalpy and pressure update matches the start
-//     Edit Date: Oct 19th, 2026.
-//==================================================================================================
-#[test]
-fn derivative_follows_an_enthalpy_flash() {
-    let mut state = get_nitrogen();
-    let expected = state
-        .get_derivative(Variable::Density, Variable::Pressure, Variable::Enthalpy)
-        .unwrap();
-    let enthalpy = state.get_output(Output::Enthalpy).unwrap();
-    state
-        .set_state(Pair::EnthalpyPressure, enthalpy, 2.0e6)
-        .unwrap();
-    let derivative = state
-        .get_derivative(Variable::Density, Variable::Pressure, Variable::Enthalpy)
-        .unwrap();
-    assert!((derivative / expected - 1.0).abs() < 1e-8, "{derivative}");
 }
