@@ -15,6 +15,7 @@ fn glide_belongs_to_the_pseudo_pure_fluid_only() {
         ("CO2", false),
         ("Nitrogen", false),
         ("Methane", false),
+        ("Ethane", false),
         ("Hydrogen", false),
         ("Helium", false),
         ("Water", false),
@@ -69,6 +70,7 @@ fn hot_shortcut_equals_the_lookup_of_the_region() {
         ("Nitrogen", 1.0e5, 6.0e6, 100.0, 450.0),
         ("CO2", 1.0e5, 2.0e7, 220.0, 450.0),
         ("Methane", 1.0e5, 1.0e7, 100.0, 450.0),
+        ("Ethane", 1.0e5, 2.0e7, 220.0, 450.0),
         ("Hydrogen", 1.0e5, 1.0e7, 30.0, 450.0),
         ("Helium", 1.0e5, 1.0e6, 4.0, 450.0),
     ] {
@@ -128,6 +130,7 @@ fn newton_solution_matches_the_flash() {
         ("CO2", 1.0e5, 2.0e7, 220.0, 450.0),
         ("Nitrogen", 1.0e5, 6.0e6, 70.0, 450.0),
         ("Methane", 1.0e5, 1.0e7, 100.0, 450.0),
+        ("Ethane", 1.0e5, 2.0e7, 220.0, 450.0),
         ("Hydrogen", 1.0e5, 1.0e7, 20.0, 450.0),
         ("Helium", 1.0e5, 1.0e6, 3.0, 450.0),
         ("Water", 1.0e5, 3.0e7, 280.0, 900.0),

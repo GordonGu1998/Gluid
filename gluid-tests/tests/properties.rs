@@ -317,6 +317,7 @@ fn flow_state_slope_matches_density_differences() {
         ("R134a", 8.0e5),
         ("Air", 6.0e5),
         ("Methane", 1.0e6),
+        ("Ethane", 1.0e6),
         ("Hydrogen", 5.0e5),
         ("Helium", 1.0e5),
         ("CO2", 2.2e5),
@@ -548,16 +549,17 @@ fn failed_flash_leaves_a_usable_state() {
 }
 
 //==================================================================================================
-// Function Name: phase_data_of_the_six_film_fluids
-//   Description: Check the triple points and the melting and sublimation lines of six fluids
-//     Edit Date: Nov 18th, 2026.
+// Function Name: phase_data_of_the_seven_film_fluids
+//   Description: Check the triple points and the melting and sublimation lines of seven fluids
+//     Edit Date: Dec 27th, 2026.
 //==================================================================================================
 #[test]
-fn phase_data_of_the_six_film_fluids() {
+fn phase_data_of_the_seven_film_fluids() {
     for (fluid, triple, melting, sublimation) in [
         ("CarbonDioxide", true, true, true),
         ("Nitrogen", true, true, false),
         ("Methane", true, true, false),
+        ("Ethane", true, true, false),
         ("Air", false, false, false),
         ("Hydrogen", true, false, false),
         ("Helium", false, true, false),
