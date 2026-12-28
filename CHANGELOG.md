@@ -2,11 +2,21 @@
 
 ## Unreleased
 
-- `get_flow_state` and `get_thermal_state` solve air by Newton steps too when both the last state
-  and the solution are hotter than 1.1 times its critical temperature, where no dome exists. Colder
-  states keep the flash of CoolProp. A flow state of air takes about 6 in place of 43 microseconds
-  of processor time on 11 threads. The results agree with the flash within a relative 1e-7 from
-  100 to 450 K and 1 to 200 bar, and those of the other fluids do not change.
+- `get_flow_state` and `get_thermal_state` now also solve a fluid with a temperature glide by Newton
+  steps, when both the last state and the solution are hotter than 1.1 times its critical
+  temperature, where no dome exists. These are air and the refrigerant blends R404A, R407C, R410A
+  and R507A. Colder states keep the flash of CoolProp. A flow state of air takes about 6 in place
+  of 43 microseconds of processor time on 11 threads.
+- `get_thermal_state` skips the saturation lookup of a state hotter than the dome, as
+  `get_flow_state` did already, and both save a flash next to a colder state. One pair of calls
+  along a smooth field on one thread, in microseconds and before: air at 2 MPa 4.1 (16.9), nitrogen
+  at 2 MPa 4.7 (7.7), carbon dioxide at 6 MPa from liquid to gas 14.4 (19.2), at 14 MPa unchanged.
+- Results still agree with the flash within a relative 1e-7 (1.4e-7 next to the critical point of
+  one fluid) but can differ from those of 0.3.3 in the last digits.
+- Fix a panic when a state solved exactly at the critical pressure is cloned. The flash of CoolProp
+  fails there, so the clone is now solved from the temperature and density of the original.
+- The documentation now says when `PhaseBoundary::get_phase` panics and that CoolProp has viscosity
+  and conductivity models for about half of its fluids only.
 
 ## 0.3.3
 

@@ -506,6 +506,17 @@ fn free_handle(handle: Handle) {
 // Declare the Pointer to a State That the Library Holds============================================
 type Handle = NonNull<c_void>;
 
+// Declare the Type of the Two Derivative Functions of the Library==================================
+type DerivativeFunction = unsafe extern "C" fn(
+    *mut c_void,
+    c_long,
+    c_long,
+    c_long,
+    *mut c_long,
+    *mut c_char,
+    c_long,
+) -> f64;
+
 // Declare the Last Update of a State to Replay It in a Copy and to Return Its Inputs===============
 #[derive(Clone, Copy)]
 struct Update {
@@ -561,7 +572,7 @@ pub(crate) struct Constants {
 //==================================================================================================
 impl AbstractState {
     //==============================================================================================
-    // Default Structure
+    // New Structure
     //==============================================================================================
     /// Create the state of a pure fluid by the name CoolProp knows it by.
     pub fn new(fluid: &str) -> Result<Self, String> {
@@ -584,7 +595,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: set_state
     //   Description: Update the state from two inputs in the order of the pair
-    //     Edit Date: Dec 25th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     /// Update the state from two inputs in the order of the pair. A failed update leaves the
     /// state as a new one without an update, because CoolProp refuses every later update of a
@@ -604,9 +615,7 @@ impl AbstractState {
         }
         if let Err(error) = buffer.get_result() {
             // Replace the Handle of the Failed Update with a New One and Report the Failure========
-            let fresh = get_handle(&self.fluid)?;
-            free_handle(std::mem::replace(&mut self.handle, fresh));
-            self.update = None;
+            self.reset_handle()?;
             return Err(error);
         }
 
@@ -645,7 +654,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_derivative
     //   Description: Read a first partial derivative of the current single phase state
-    //     Edit Date: Dec 25th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     /// Read the partial derivative of `of` with respect to `wrt` at constant `constant`, in SI
     /// units. The three variables must differ. A two-phase state is refused, because CoolProp
@@ -671,43 +680,14 @@ impl AbstractState {
             return Err("CoolProp has no single phase derivative of a two-phase state".to_string());
         }
 
-        // Read the Derivative under the Shared Lock================================================
-        let [of_key, wrt_key, constant_key] =
-            [of, wrt, constant].map(|variable| keys.output[variable.get_output() as usize]);
-        let mut buffer = ErrorBuffer::new();
-        let (code, message, length) = buffer.get_parts();
-        let value = {
-            let _guard = get_shared();
-            let handle = self.handle;
-            // Call the Library with a Live Handle and with Pointers into the Buffer================
-            unsafe {
-                gluid_state_first_partial_deriv(
-                    handle.as_ptr(),
-                    of_key,
-                    wrt_key,
-                    constant_key,
-                    code,
-                    message,
-                    length,
-                )
-            }
-        };
-        buffer.get_result()?;
-
-        // Return the Value Only If It Is a Number==================================================
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(format!(
-                "CoolProp returned no valid value {value} for the derivative of {of:?}"
-            ))
-        }
+        // Read the Derivative of the Library=======================================================
+        self.get_library_derivative(gluid_state_first_partial_deriv, [of, wrt, constant])
     }
 
     //==============================================================================================
     // Function Name: get_two_phase_slope
     //   Description: Read the density slope at constant enthalpy from the two phase derivative
-    //     Edit Date: Dec 25th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     /// Read d(density)/d(pressure) at constant enthalpy of the current two-phase state in s2/m2.
     /// CoolProp assumes one saturation temperature for both phases, so the caller must use it
@@ -722,27 +702,34 @@ impl AbstractState {
             );
         }
 
+        // Read the Derivative of the Library=======================================================
+        self.get_library_derivative(
+            gluid_state_first_two_phase_deriv,
+            [Variable::Density, Variable::Pressure, Variable::Enthalpy],
+        )
+    }
+
+    //==============================================================================================
+    // Function Name: get_library_derivative
+    //   Description: Read a derivative by one of the two derivative functions of the library
+    //     Edit Date: Dec 28th, 2026.
+    //==============================================================================================
+    fn get_library_derivative(
+        &mut self,
+        function: DerivativeFunction,
+        variables: [Variable; 3],
+    ) -> Result<f64, String> {
         // Read the Derivative under the Shared Lock================================================
-        let [of_key, wrt_key, constant_key] =
-            [Variable::Density, Variable::Pressure, Variable::Enthalpy]
-                .map(|variable| keys.output[variable.get_output() as usize]);
+        let keys = get_keys()?;
+        let [of, wrt, constant] =
+            variables.map(|variable| keys.output[variable.get_output() as usize]);
         let mut buffer = ErrorBuffer::new();
         let (code, message, length) = buffer.get_parts();
         let value = {
             let _guard = get_shared();
-            let handle = self.handle;
+            let handle = self.handle.as_ptr();
             // Call the Library with a Live Handle and with Pointers into the Buffer================
-            unsafe {
-                gluid_state_first_two_phase_deriv(
-                    handle.as_ptr(),
-                    of_key,
-                    wrt_key,
-                    constant_key,
-                    code,
-                    message,
-                    length,
-                )
-            }
+            unsafe { function(handle, of, wrt, constant, code, message, length) }
         };
         buffer.get_result()?;
 
@@ -751,7 +738,8 @@ impl AbstractState {
             Ok(value)
         } else {
             Err(format!(
-                "CoolProp returned no valid value {value} for the two-phase density derivative"
+                "CoolProp returned no valid value {value} for the derivative of {:?}",
+                variables[0]
             ))
         }
     }
@@ -938,7 +926,7 @@ impl Clone for AbstractState {
     //==============================================================================================
     // Function Name: clone
     //   Description: Create a new state of the fluid in the same state as the original
-    //     Edit Date: Dec 19th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     fn clone(&self) -> Self {
         let name = self.fluid.to_string_lossy();
@@ -947,8 +935,16 @@ impl Clone for AbstractState {
         copy.guess = self.guess;
         copy.constants = self.constants;
         if let Some(update) = self.update {
-            copy.set_state(update.pair, update.value1, update.value2)
-                .expect("the last update of a valid state is valid");
+            let Update {
+                pair,
+                value1,
+                value2,
+            } = update;
+
+            // Solve a State That the Flash Refuses from Its Temperature and Density================
+            let copied = copy.set_state(pair, value1, value2).is_ok()
+                || (pair == Pair::EnthalpyPressure && copy.set_guessed_state(value1, value2));
+            assert!(copied, "the last update of a valid state is valid");
         }
         copy
     }

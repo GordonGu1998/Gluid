@@ -61,7 +61,7 @@ fn viscosity_branches_meet_at_the_switch() {
 //==================================================================================================
 // Function Name: hot_shortcut_equals_the_lookup_of_the_region
 //   Description: Check that the shortcut above the dome matches the lookup of the region
-//     Edit Date: Dec 19th, 2026.
+//     Edit Date: Dec 28th, 2026.
 //==================================================================================================
 #[test]
 fn hot_shortcut_equals_the_lookup_of_the_region() {
@@ -107,10 +107,26 @@ fn hot_shortcut_equals_the_lookup_of_the_region() {
                         "{fluid} {pressure} {t}"
                     );
                 }
-                if state
-                    .get_hot_flow_state(pressure, enthalpy, false)
-                    .is_some()
-                {
+
+                // Compare the Thermal States of the Two Ways---------------------------------------
+                state.guess = None;
+                let by_region = state.get_thermal_state_by_region(pressure, enthalpy);
+                state.guess = None;
+                let shortcut = state.get_thermal_state(pressure, enthalpy);
+                let near = |a: f64, b: f64| (a - b).abs() <= 1.0e-7 * a.abs().max(b.abs());
+                let (a, b) = (by_region.unwrap(), shortcut.unwrap());
+                assert!(
+                    near(a.conductivity, b.conductivity)
+                        && near(a.specific_heat, b.specific_heat)
+                        && near(a.temperature, b.temperature)
+                        && near(a.temperature_slope, b.temperature_slope)
+                        && a.limited == b.limited,
+                    "thermal {fluid} {pressure} {t}"
+                );
+
+                // Count the States That Took the Shortcut------------------------------------------
+                state.guess = None;
+                if state.set_hot_state(pressure, enthalpy).is_some() {
                     hot += 1;
                 }
             }
@@ -135,6 +151,10 @@ fn newton_solution_matches_the_flash() {
         ("Helium", 1.0e5, 1.0e6, 3.0, 450.0),
         ("Water", 1.0e5, 3.0e7, 280.0, 900.0),
         ("Air", 1.0e5, 2.0e7, 100.0, 450.0),
+        ("R404A", 1.0e5, 1.0e7, 250.0, 450.0),
+        ("R407C", 1.0e5, 1.0e7, 250.0, 450.0),
+        ("R410A", 1.0e5, 1.0e7, 250.0, 450.0),
+        ("R507A", 1.0e5, 1.0e7, 250.0, 450.0),
     ] {
         let mut warm = AbstractState::new(fluid).unwrap();
         let mut cold = AbstractState::new(fluid).unwrap();
@@ -214,10 +234,10 @@ fn newton_solution_matches_the_flash() {
                 if guess.is_some() && warm.set_guessed_state(enthalpy, pressure) {
                     solved += 1;
 
-                    // Check That Air Takes Newton Only Where It Is Hotter Than Its Dome------------
+                    // Check That a Glide Takes Newton Only Where It Is Hotter Than the Dome--------
                     let (t, _) = warm.guess.unwrap();
                     assert!(
-                        fluid != "Air" || t > GLIDE_HOT_RATIO * t_critical,
+                        warm.glide != Some(true) || t > GLIDE_HOT_RATIO * t_critical,
                         "cold {at}"
                     );
                 }

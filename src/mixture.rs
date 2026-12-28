@@ -16,7 +16,7 @@ const SLOPE_STEP_RATIO: f64 = 1.0e-5;
 // Define the Pressure Ratio of the Glide Test to the Critical Pressure=============================
 const GLIDE_PRESSURE_RATIO: f64 = 0.5;
 
-// Define the Relative Temperature Gap Above Which a Fluid Has a Glide==============================
+// Define the Relative Temperature Gap above Which a Fluid Has a Glide==============================
 const GLIDE_TOLERANCE: f64 = 1.0e-6;
 
 // Define the Relative Distance inside the Range at Which a Limited Enthalpy Is Placed==============
@@ -306,7 +306,7 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_thermal_state
     //   Description: Calculate the thermal conductivity specific heat and temperature of a state
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     /// Read the thermal conductivity, the specific heat, the temperature and the slope of the
     /// temperature with the enthalpy, all in SI units, at a pressure and a static enthalpy.
@@ -324,20 +324,28 @@ impl AbstractState {
         pressure: f64,
         enthalpy: f64,
     ) -> Result<ThermalState, String> {
+        // Skip the Saturation Lookup of a State Hotter Than the Dome of the Fluid==================
+        if let Some(limited) = self.set_hot_state(pressure, enthalpy) {
+            return self.get_single_phase_thermal(limited);
+        }
+        self.get_thermal_state_by_region(pressure, enthalpy)
+    }
+
+    //==============================================================================================
+    // Function Name: get_thermal_state_by_region
+    //   Description: Calculate the thermal state after the saturation lookup of the region
+    //     Edit Date: Dec 28th, 2026.
+    //==============================================================================================
+    fn get_thermal_state_by_region(
+        &mut self,
+        pressure: f64,
+        enthalpy: f64,
+    ) -> Result<ThermalState, String> {
         match self.get_region(pressure, enthalpy)? {
             Region::SinglePhase => {
                 // Flash the State Once and Read the Three Properties===============================
                 let limited = self.set_enthalpy_pressure(enthalpy, pressure)?;
-
-                let specific_heat = self.get_output(Output::SpecificHeat)?;
-
-                Ok(ThermalState {
-                    conductivity: self.get_output(Output::Conductivity)?,
-                    specific_heat,
-                    temperature: self.get_output(Output::Temperature)?,
-                    temperature_slope: 1.0 / specific_heat,
-                    limited,
-                })
+                self.get_single_phase_thermal(limited)
             }
 
             Region::TwoPhase(saturation) => {
@@ -440,9 +448,26 @@ impl AbstractState {
     }
 
     //==============================================================================================
+    // Function Name: get_single_phase_thermal
+    //   Description: Read the thermal properties of the flashed single phase state
+    //     Edit Date: Dec 28th, 2026.
+    //==============================================================================================
+    fn get_single_phase_thermal(&mut self, limited: bool) -> Result<ThermalState, String> {
+        let specific_heat = self.get_output(Output::SpecificHeat)?;
+
+        Ok(ThermalState {
+            conductivity: self.get_output(Output::Conductivity)?,
+            specific_heat,
+            temperature: self.get_output(Output::Temperature)?,
+            temperature_slope: 1.0 / specific_heat,
+            limited,
+        })
+    }
+
+    //==============================================================================================
     // Function Name: get_hot_flow_state
-    //   Description: Flash a state and return its flow state if it lies above the dome
-    //     Edit Date: Dec 19th, 2026.
+    //   Description: Return the flow state of a state that lies above the dome
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     fn get_hot_flow_state(
         &mut self,
@@ -450,22 +475,35 @@ impl AbstractState {
         enthalpy: f64,
         with_slope: bool,
     ) -> Option<FlowState> {
+        let limited = self.set_hot_state(pressure, enthalpy)?;
+        self.get_single_phase_flow(limited, with_slope).ok()
+    }
+
+    //==============================================================================================
+    // Function Name: set_hot_state
+    //   Description: Flash a state and tell its limit flag only if it lies above the dome
+    //     Edit Date: Dec 28th, 2026.
+    //==============================================================================================
+    fn set_hot_state(&mut self, pressure: f64, enthalpy: f64) -> Option<bool> {
         // Read the Margin of a Glide before the Flash Because the Test Changes the State===========
         let ratio = if self.get_glide().ok()? {
             GLIDE_HOT_RATIO
         } else {
             1.0
         };
+        let t_hot = ratio * self.get_constants().ok()?.t_critical;
+
+        // Leave the Neighbors of a Colder State to the Lookup to Save a Flash======================
+        if self.guess.is_some_and(|(t, _)| t <= t_hot) {
+            return None;
+        }
 
         // Flash the State and Leave Every Refusal to the Lookup of the Region======================
         let limited = self.set_enthalpy_pressure(enthalpy, pressure).ok()?;
 
         // Accept Only a Temperature above the Critical Point Plus the Margin=======================
-        let t_critical = self.get_constants().ok()?.t_critical;
-        if self.get_output(Output::Temperature).ok()? <= ratio * t_critical {
-            return None;
-        }
-        self.get_single_phase_flow(limited, with_slope).ok()
+        let t = self.get_output(Output::Temperature).ok()?;
+        (t > t_hot).then_some(limited)
     }
 
     //==============================================================================================
@@ -527,7 +565,7 @@ impl AbstractState {
         quality: f64,
         saturation: &Saturation,
     ) -> Result<f64, String> {
-        // Step Both Ways around the Pressure and Stay Below the Critical Pressure==================
+        // Step Both Ways around the Pressure and Stay below the Critical Pressure==================
         let critical = self.get_constants()?.p_critical;
         let step = (SLOPE_STEP_RATIO * pressure).min(0.5 * (critical - pressure));
 
@@ -615,7 +653,7 @@ impl AbstractState {
     //   Description: Solve the enthalpy and pressure by Newton steps from the last single state
     //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
-    fn set_guessed_state(&mut self, enthalpy: f64, pressure: f64) -> bool {
+    pub(crate) fn set_guessed_state(&mut self, enthalpy: f64, pressure: f64) -> bool {
         // Keep the Flash of the Library without a Guess============================================
         let Some(guess) = self.guess else {
             return false;

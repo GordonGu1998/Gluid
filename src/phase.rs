@@ -13,10 +13,10 @@ const SATURATION_TOLERANCE: f64 = 1.0e-5;
 // Define the Relative Mismatch Allowed between the Melting Line and the Triple Point Pressure======
 const MELTING_LINE_TOLERANCE: f64 = 1.0e-2;
 
-// Define the Sublimation Coefficients of Carbon Dioxide by Span and Wagner Equation 3.12===========
+// Define the Sublimation Coefficients of Carbon Dioxide by Span and Wagner=========================
 const SUBLIMATION_COEFFICIENT: [f64; 3] = [-14.740_846, 2.432_701_5, -5.306_177_8];
 
-// Define the Sublimation Exponents of Carbon Dioxide by Span and Wagner Equation 3.12==============
+// Define the Sublimation Exponents of Carbon Dioxide by Span and Wagner============================
 const SUBLIMATION_EXPONENT: [f64; 3] = [1.0, 1.9, 2.9];
 
 // Define the Fluid with a Sublimation Equation=====================================================
@@ -227,6 +227,11 @@ impl PhaseBoundary {
     //     Edit Date: Nov 18th, 2026.
     //==============================================================================================
     /// Phase at a pressure and an enthalpy inside the tabulated pressure range.
+    ///
+    /// # Panics
+    ///
+    /// Panics at a pressure on a side of the critical pressure that the tabulated range does not
+    /// reach, because the table of that side is empty.
     pub fn get_phase(&self, pressure: f64, enthalpy: f64) -> Phase {
         // Split the Pressures above the Critical One at the Critical Temperature===================
         if pressure >= self.p_critical {
@@ -518,12 +523,13 @@ impl AbstractState {
     //==============================================================================================
     // Function Name: get_fluid_info
     //   Description: Read the name the pseudo pure flag the melting line and the saturation limits
-    //     Edit Date: Nov 18th, 2026.
+    //     Edit Date: Dec 28th, 2026.
     //==============================================================================================
     fn get_fluid_info(&self) -> Result<FluidInfo, String> {
         // Parse the Fluid Data of the Library======================================================
         let name = self.fluid.to_string_lossy();
-        let json = get_fluid_json(&name).ok_or(format!("CoolProp has no data for {name}"))?;
+        let json =
+            get_fluid_json(&name).ok_or_else(|| format!("CoolProp has no data for {name}"))?;
         let value: serde_json::Value =
             serde_json::from_str(&json).map_err(|error| error.to_string())?;
         let fluid = if value.is_array() { &value[0] } else { &value };

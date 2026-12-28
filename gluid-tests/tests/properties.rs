@@ -112,6 +112,33 @@ fn clone_replays_the_last_update() {
 }
 
 //==================================================================================================
+// Function Name: clone_works_at_the_critical_pressure
+//   Description: Check the clone of a state whose flash fails at the critical pressure
+//     Edit Date: Dec 28th, 2026.
+//==================================================================================================
+#[test]
+fn clone_works_at_the_critical_pressure() {
+    for fluid in ["Nitrogen", "CO2", "Water", "Air"] {
+        // Walk to the Critical Pressure from a Hot State below It==================================
+        let mut state = AbstractState::new(fluid).unwrap();
+        let p_critical = state.get_output(Output::CriticalPressure).unwrap();
+        let t = 1.3 * state.get_output(Output::CriticalTemperature).unwrap();
+        state
+            .set_state(Pair::PressureTemperature, 0.5 * p_critical, t)
+            .unwrap();
+        let enthalpy = state.get_output(Output::Enthalpy).unwrap();
+        state
+            .get_flow_state(0.5 * p_critical, enthalpy, false)
+            .unwrap();
+        let flow = state.get_flow_state(p_critical, enthalpy, false).unwrap();
+
+        // Expect the Clone to Hold the Same State==================================================
+        let density = state.clone().get_output(Output::Density).unwrap();
+        assert!((density / flow.density - 1.0).abs() < 1e-7, "{fluid}");
+    }
+}
+
+//==================================================================================================
 // Function Name: unknown_fluid_is_an_error_with_a_message
 //   Description: Check that an unknown fluid is refused with a message
 //     Edit Date: Oct 19th, 2026.

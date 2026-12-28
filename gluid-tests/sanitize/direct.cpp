@@ -17,7 +17,7 @@
 //==================================================================================================
 // Interface under Test
 //==================================================================================================
-// Declare the Batch as state.cpp Lays It Out=======================================================
+// Declare the Batch as the Library Lays It Out=====================================================
 struct Batch {
     long pair;
     double inputs[2];
@@ -40,7 +40,7 @@ double gluid_state_first_two_phase_deriv(void*, long, long, long, long*, char*, 
 //==================================================================================================
 // Constants
 //==================================================================================================
-// Define the Fluids, the Threads and the Points of Each Grid Side==================================
+// Define the Fluids the Threads and the Points of Each Grid Side===================================
 static const char* FLUIDS[] = {"CarbonDioxide", "Nitrogen", "Methane", "Air",
                                "Hydrogen",      "Helium",   "Water"};
 static const int FLUID_COUNT = 7;

@@ -1,15 +1,16 @@
 # Gluid
 
 [![CI](https://github.com/GordonGu1998/Gluid/actions/workflows/ci.yml/badge.svg)](https://github.com/GordonGu1998/Gluid/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/GordonGu1998/Gluid/blob/main/LICENSE)
 
 **Fluid properties for Rust, built by `cargo build` alone.**
 
-Gluid gives Rust programs the thermophysical properties of more than 130 pure and pseudo-pure
-fluids (density, viscosity, conductivity, heat capacity, saturation, critical and triple points)
-from [CoolProp](https://coolprop.org), the open-source equation-of-state library. CoolProp is
-compiled from vendored source inside your normal build and linked into your executable. There is no
-CMake, no Python, no download at build time, and no dynamic library to ship or to find at run time.
+Gluid gives Rust programs the thermophysical properties of more than 130 pure and pseudo-pure fluids
+(density, heat capacity, saturation, critical and triple points, and viscosity and conductivity for
+about half of them) from [CoolProp](https://coolprop.org), the open-source equation-of-state
+library. CoolProp is compiled from vendored source inside your normal build and linked into your
+executable. There is no CMake, no Python, no download at build time, and no dynamic library to ship
+or to find at run time.
 
 ## Features
 
@@ -166,10 +167,12 @@ assert!(slope > 0.0);
 ```
 
 The film fluid properties (new in 0.3.0) take a pressure and a static enthalpy and choose the
-region themselves. Since 0.3.2 a single-phase state of a pure fluid is solved by Newton steps from
-the last single-phase state of the same `AbstractState`, so calls along a smooth field (one state
-per thread) are several times faster than a fresh flash and agree with it to round-off. A state
-between the saturated enthalpies is the homogeneous two-phase mixture:
+region themselves. A single-phase state is solved by Newton steps from the last single-phase state
+of the same `AbstractState`, so calls along a smooth field (one state per thread) are several times
+faster than a fresh flash. They agree with it within a relative 1e-7, slightly less closely next to
+the critical point. A fluid with a temperature glide (air and the refrigerant blends) is solved this
+way only above 1.1 times its critical temperature and keeps the flash below. A state between the
+saturated enthalpies is the homogeneous two-phase mixture:
 
 ```rust
 use gluid::{AbstractState, Pair};
@@ -258,6 +261,8 @@ An output that was an input of the last update is returned exactly as it was giv
 
 - Pure and pseudo-pure fluids with the backend `HEOS` only: no mixtures, no humid air, no
   incompressible liquids, no tabular backends, and no REFPROP (its library is proprietary).
+- CoolProp has no viscosity model for 71 of its 136 fluids and no conductivity model for 74. Reading
+  such an output, or a film fluid property that needs it, returns CoolProp's message as an error.
 - Four input pairs and the fifteen outputs above. Partial derivatives are first order, among the
   four variables above, and for single-phase states only.
 - SI units as plain `f64`; there are no unit types.
@@ -297,7 +302,7 @@ one imperative sentence per comment, and lines of at most 100 characters.
 
 ## License
 
-Gluid is licensed under the [MIT License](LICENSE). The sources in `vendor/` and the data in
+Gluid is licensed under the [MIT License](https://github.com/GordonGu1998/Gluid/blob/main/LICENSE). The sources in `vendor/` and the data in
 `data/` are not modified and keep the licenses of their projects (CoolProp MIT, Eigen MPL-2.0,
 Boost and msgpack-c BSL-1.0, valijson BSD-2-Clause, incbin Unlicense, and others); see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -309,4 +314,4 @@ not affiliated with the CoolProp project. If you publish results obtained with i
 
 > I. H. Bell, J. Wronski, S. Quoilin, V. Lemort, "Pure and Pseudo-pure Fluid Thermophysical Property
 > Evaluation and the Open-Source Thermophysical Property Library CoolProp", *Industrial &
-> Engineering Chemistry Research* 53 (2014) 2498-2508, https://doi.org/10.1021/ie4033999
+> Engineering Chemistry Research* 53 (2014) 2498-2508, <https://doi.org/10.1021/ie4033999>
