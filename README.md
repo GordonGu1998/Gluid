@@ -208,6 +208,8 @@ points, error messages, copies on four threads and the fluid JSON.
 | `AbstractState::get_derivative(of, wrt, constant)` | First partial derivative, single phase |
 | `AbstractState::get_flow_state(p, h, with_slope)` | Density, viscosity and density slope, any region |
 | `AbstractState::get_thermal_state(p, h)` | Conductivity, specific heat and temperature, any region |
+| `AbstractState::get_flow_state_with(memory, p, h, with_slope)` | The flow state, started from a `StateMemory` |
+| `AbstractState::get_thermal_state_with(memory, p, h)` | The thermal state, started from a `StateMemory` |
 | `AbstractState::get_phase_data()` | Critical and triple points, melting and sublimation lines |
 | `AbstractState::get_phase_boundary((p_low, p_high))` | Phase tables; `PhaseBoundary::get_phase(p, h)` |
 | `AbstractState::is_on_saturation_line(p, t)` | Whether a pressure and a temperature are saturated |

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add `StateMemory` with `AbstractState::get_flow_state_with` and
+  `AbstractState::get_thermal_state_with`, for programs that evaluate nearby states again and
+  again. Each call starts the equation of state from the temperature and density in the memory, and
+  a thermal state at an unchanged pressure reads the saturated properties back instead of flashing
+  them again. The results agree with the plain calls within the tolerance of the iteration.
+- `get_thermal_state` flashes three times in place of four inside the two-phase region. Its results
+  do not change.
+
 ## 0.3.4
 
 - `get_flow_state` and `get_thermal_state` now also solve a fluid with a temperature glide by Newton

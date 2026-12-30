@@ -190,6 +190,8 @@ fn newton_solution_matches_the_flash() {
         ("R507A", 1.0e5, 1.0e7, 250.0, 450.0),
     ] {
         let mut warm = AbstractState::new(fluid).unwrap();
+        let mut kept = warm.clone();
+        let mut memories: Vec<StateMemory> = Vec::new();
         let mut cold = AbstractState::new(fluid).unwrap();
         let p_critical = cold.get_output(Output::CriticalPressure).unwrap();
         let t_critical = cold.get_output(Output::CriticalTemperature).unwrap();
@@ -231,7 +233,8 @@ fn newton_solution_matches_the_flash() {
             }
             enthalpies.extend(shuffled);
 
-            for &enthalpy in &enthalpies {
+            memories.resize(enthalpies.len().max(memories.len()), StateMemory::default());
+            for (&enthalpy, memory) in enthalpies.iter().zip(&mut memories) {
                 // Compare the Flow and Thermal States with Those of the Cold Flash-----------------
                 cold.guess = None;
                 let flow_cold = cold.get_flow_state(pressure, enthalpy, true);
@@ -242,8 +245,16 @@ fn newton_solution_matches_the_flash() {
                 let at = format!("{fluid} {pressure} {enthalpy}");
                 let has_slope = flow_warm.iter().all(|flow| flow.density_slope.is_some());
                 assert!(has_slope, "no slope {at}");
-                assert_same_flow(flow_cold, flow_warm, &at);
-                assert_same_thermal(thermal_cold, thermal_warm, &at);
+                assert_same_flow(flow_cold.clone(), flow_warm, &at);
+                assert_same_thermal(thermal_cold.clone(), thermal_warm, &at);
+
+                // Compare the Calls from a Memory That Holds an Older Pressure and Then This One---
+                for _ in 0..2 {
+                    let flow = kept.get_flow_state_with(memory, pressure, enthalpy, true);
+                    let thermal = kept.get_thermal_state_with(memory, pressure, enthalpy);
+                    assert_same_flow(flow_cold.clone(), flow, &at);
+                    assert_same_thermal(thermal_cold.clone(), thermal, &at);
+                }
 
                 // Count the States the Newton Solution Took----------------------------------------
                 let guess = warm.guess;

@@ -75,6 +75,45 @@ pub struct ThermalState {
     pub limited: bool,
 }
 
+// Declare the Starting Values of Repeated Property Calls===========================================
+/// Starting values for repeated property calls at nearby states.
+///
+/// Keep one memory for each series of nearby states and pass it to
+/// [`AbstractState::get_flow_state_with`] and [`AbstractState::get_thermal_state_with`]. The next
+/// call then starts the equation of state from the temperature and density of the last one, and a
+/// thermal call at an unchanged pressure reads the saturated properties back instead of flashing
+/// them again. Use a memory with one fluid only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StateMemory {
+    // Define the Temperature and Density of the Last Single Phase State============================
+    guess: Option<(f64, f64)>,
+
+    // Define the Saturated Properties at the Pressure of the Last Lookup===========================
+    dome: Option<ThermalDome>,
+}
+
+// Declare the Thermal Properties of a Saturated Phase==============================================
+#[derive(Clone, Copy, Debug)]
+struct SaturatedPhase {
+    conductivity: f64,
+    specific_heat: f64,
+    temperature: f64,
+}
+
+// Declare the Saturation Lines at a Pressure as Far as a Thermal State Needed Them=================
+#[derive(Clone, Copy, Debug)]
+struct ThermalDome {
+    // Define the Pressure in Pascal That the Values Belong to======================================
+    pressure: f64,
+
+    // Define the Saturated Enthalpies with the Vapor Side Only after a Lookup beyond the Liquid====
+    h_liquid: f64,
+    h_vapor: Option<f64>,
+
+    // Define the Liquid and the Vapor Only after a Lookup inside the Dome==========================
+    phases: Option<[SaturatedPhase; 2]>,
+}
+
 // Declare the Saturated Liquid and Vapor Properties at a Pressure==================================
 #[derive(Clone, Copy)]
 struct Saturation {
@@ -245,6 +284,28 @@ impl AbstractState {
     }
 
     //==============================================================================================
+    // Function Name: get_flow_state_with
+    //   Description: Calculate the flow state from the starting values of a memory
+    //     Edit Date: Dec 30th, 2026.
+    //==============================================================================================
+    /// Read the flow state as [`AbstractState::get_flow_state`] does, starting from the
+    /// temperature and density kept in the memory. The two agree within the tolerance of the
+    /// iteration.
+    pub fn get_flow_state_with(
+        &mut self,
+        memory: &mut StateMemory,
+        pressure: f64,
+        enthalpy: f64,
+        with_slope: bool,
+    ) -> Result<FlowState, String> {
+        // Start from the Memory If It Holds a State================================================
+        self.guess = memory.guess.or(self.guess);
+        let state = self.get_flow_state(pressure, enthalpy, with_slope);
+        memory.guess = self.guess;
+        state
+    }
+
+    //==============================================================================================
     // Function Name: get_flow_state_by_region
     //   Description: Calculate the flow state after the saturation lookup of the region
     //     Edit Date: Nov 24th, 2026.
@@ -332,57 +393,166 @@ impl AbstractState {
     }
 
     //==============================================================================================
+    // Function Name: get_thermal_state_with
+    //   Description: Calculate the thermal state from the starting values of a memory
+    //     Edit Date: Dec 30th, 2026.
+    //==============================================================================================
+    /// Read the thermal state as [`AbstractState::get_thermal_state`] does, starting from the
+    /// temperature, density and saturated properties kept in the memory. The two agree within the
+    /// tolerance of the iteration, and exactly inside the two-phase region.
+    pub fn get_thermal_state_with(
+        &mut self,
+        memory: &mut StateMemory,
+        pressure: f64,
+        enthalpy: f64,
+    ) -> Result<ThermalState, String> {
+        // Start from the Memory If It Holds a State================================================
+        self.guess = memory.guess.or(self.guess);
+        let state = match self.set_hot_state(pressure, enthalpy) {
+            Some(limited) => self.get_single_phase_thermal(limited),
+            None => self.get_thermal_state_by_dome(pressure, enthalpy, &mut memory.dome),
+        };
+        memory.guess = self.guess;
+        state
+    }
+
+    //==============================================================================================
     // Function Name: get_thermal_state_by_region
     //   Description: Calculate the thermal state after the saturation lookup of the region
-    //     Edit Date: Dec 28th, 2026.
+    //     Edit Date: Dec 30th, 2026.
     //==============================================================================================
     fn get_thermal_state_by_region(
         &mut self,
         pressure: f64,
         enthalpy: f64,
     ) -> Result<ThermalState, String> {
-        match self.get_region(pressure, enthalpy)? {
-            Region::SinglePhase => {
-                // Flash the State Once and Read the Three Properties===============================
-                let limited = self.set_enthalpy_pressure(enthalpy, pressure)?;
-                self.get_single_phase_thermal(limited)
-            }
+        self.get_thermal_state_by_dome(pressure, enthalpy, &mut None)
+    }
 
-            Region::TwoPhase(saturation) => {
-                let quality = get_quality(enthalpy, saturation.h_liquid, saturation.h_vapor);
+    //==============================================================================================
+    // Function Name: get_thermal_state_by_dome
+    //   Description: Calculate the thermal state with the saturation lines kept for its pressure
+    //     Edit Date: Dec 30th, 2026.
+    //==============================================================================================
+    fn get_thermal_state_by_dome(
+        &mut self,
+        pressure: f64,
+        enthalpy: f64,
+        dome: &mut Option<ThermalDome>,
+    ) -> Result<ThermalState, String> {
+        // Flash the State Once and Read the Three Properties outside the Dome======================
+        let Some((quality, latent, [liquid, vapor])) =
+            self.get_thermal_dome(pressure, enthalpy, dome)?
+        else {
+            let limited = self.set_enthalpy_pressure(enthalpy, pressure)?;
+            return self.get_single_phase_thermal(limited);
+        };
 
-                // Read the Saturated Vapor Which Also Gives the Saturation Temperature=============
-                self.set_state(Pair::PressureQuality, pressure, 1.0)?;
-                let k_vapor = self.get_output(Output::Conductivity)?;
-                let c_vapor = self.get_output(Output::SpecificHeat)?;
-                let t_vapor = self.get_output(Output::Temperature)?;
+        // Interpolate the Temperature in the Quality across the Glide of the Dome==================
+        let (temperature, temperature_slope) = if self.get_glide()? {
+            let gap = vapor.temperature - liquid.temperature;
+            (liquid.temperature + quality * gap, gap / latent)
+        } else {
+            (vapor.temperature, 0.0)
+        };
 
-                // Read the Saturated Liquid========================================================
+        // Blend the Conductivities and the Specific Heats==========================================
+        Ok(ThermalState {
+            conductivity: get_mixture_conductivity(
+                quality,
+                liquid.conductivity,
+                vapor.conductivity,
+            ),
+            specific_heat: get_mixture_specific_heat(
+                quality,
+                liquid.specific_heat,
+                vapor.specific_heat,
+            ),
+            temperature,
+            temperature_slope,
+            limited: false,
+        })
+    }
+
+    //==============================================================================================
+    // Function Name: get_thermal_dome
+    //   Description: Read the quality the latent heat and the phases of a state inside the dome
+    //     Edit Date: Dec 30th, 2026.
+    //==============================================================================================
+    fn get_thermal_dome(
+        &mut self,
+        pressure: f64,
+        enthalpy: f64,
+        dome: &mut Option<ThermalDome>,
+    ) -> Result<Option<(f64, f64, [SaturatedPhase; 2])>, String> {
+        // Skip the Saturation Lookup Where No Liquid Vapor Equilibrium Exists======================
+        if pressure >= self.get_constants()?.p_critical {
+            return Ok(None);
+        }
+
+        // Check the Liquid Side First to Save the Vapor Flash for Liquid States====================
+        let dome = match dome {
+            Some(dome) if dome.pressure == pressure => dome,
+            _ => {
                 self.set_state(Pair::PressureQuality, pressure, 0.0)?;
-                let k_liquid = self.get_output(Output::Conductivity)?;
-                let c_liquid = self.get_output(Output::SpecificHeat)?;
-                let t_liquid = self.get_output(Output::Temperature)?;
-
-                // Interpolate the Temperature in the Quality across the Glide of the Dome==========
-                let (temperature, temperature_slope) = if self.get_glide()? {
-                    let gap = t_vapor - t_liquid;
-                    (
-                        t_liquid + quality * gap,
-                        gap / (saturation.h_vapor - saturation.h_liquid),
-                    )
-                } else {
-                    (t_vapor, 0.0)
-                };
-
-                Ok(ThermalState {
-                    conductivity: get_mixture_conductivity(quality, k_liquid, k_vapor),
-                    specific_heat: get_mixture_specific_heat(quality, c_liquid, c_vapor),
-                    temperature,
-                    temperature_slope,
-                    limited: false,
+                dome.insert(ThermalDome {
+                    pressure,
+                    h_liquid: self.get_output(Output::Enthalpy)?,
+                    h_vapor: None,
+                    phases: None,
                 })
             }
+        };
+        if enthalpy < dome.h_liquid {
+            return Ok(None);
         }
+
+        // Check the Vapor Side=====================================================================
+        let is_flashed = dome.h_vapor.is_none();
+        let h_vapor = match dome.h_vapor {
+            Some(h_vapor) => h_vapor,
+            None => {
+                self.set_state(Pair::PressureQuality, pressure, 1.0)?;
+                *dome.h_vapor.insert(self.get_output(Output::Enthalpy)?)
+            }
+        };
+        if enthalpy > h_vapor {
+            return Ok(None);
+        }
+
+        // Read Both Phases Starting with the Vapor That May Be the Current State===================
+        let phases = match dome.phases {
+            Some(phases) => phases,
+            None => {
+                if !is_flashed {
+                    self.set_state(Pair::PressureQuality, pressure, 1.0)?;
+                }
+                let vapor = self.get_saturated_phase()?;
+                self.set_state(Pair::PressureQuality, pressure, 0.0)?;
+                let liquid = self.get_saturated_phase()?;
+                *dome.phases.insert([liquid, vapor])
+            }
+        };
+
+        // Return the Quality from the Enthalpy between the Two Sides===============================
+        Ok(Some((
+            get_quality(enthalpy, dome.h_liquid, h_vapor),
+            h_vapor - dome.h_liquid,
+            phases,
+        )))
+    }
+
+    //==============================================================================================
+    // Function Name: get_saturated_phase
+    //   Description: Read the thermal properties of the saturated state just flashed
+    //     Edit Date: Dec 30th, 2026.
+    //==============================================================================================
+    fn get_saturated_phase(&mut self) -> Result<SaturatedPhase, String> {
+        Ok(SaturatedPhase {
+            conductivity: self.get_output(Output::Conductivity)?,
+            specific_heat: self.get_output(Output::SpecificHeat)?,
+            temperature: self.get_output(Output::Temperature)?,
+        })
     }
 
     //==============================================================================================

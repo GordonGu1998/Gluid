@@ -13,7 +13,7 @@ mod mixture;
 mod phase;
 
 // Re-Export the Records of the Mixture Properties==================================================
-pub use mixture::{FlowState, ThermalState};
+pub use mixture::{FlowState, StateMemory, ThermalState};
 pub use phase::{MeltingLine, MeltingLineKind, Phase, PhaseBoundary, PhaseData, SublimationLine};
 
 //==================================================================================================
