@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5
 
 - Add `StateMemory` with `AbstractState::get_flow_state_with` and
   `AbstractState::get_thermal_state_with`, for programs that evaluate nearby states again and

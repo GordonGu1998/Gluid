@@ -26,7 +26,7 @@ or to find at run time.
 - **First partial derivatives (new in 0.2.0).** Any derivative among density, enthalpy, pressure and
   temperature of a single-phase state, for example the density against the pressure at constant
   enthalpy. A two-phase state, where CoolProp returns a wrong value, is refused.
-- **Film fluid properties (new in 0.3.0).** Density, viscosity and the density slope at constant
+- **Flow and thermal states (new in 0.3.0).** Density, viscosity and the density slope at constant
   enthalpy, and conductivity, specific heat and temperature, at a pressure and an enthalpy, in the
   single-phase and the two-phase region. The two-phase state is the homogeneous mixture of the
   saturated liquid and vapor. The slope is CoolProp's two-phase derivative (Thorade and Saadat,
@@ -34,6 +34,9 @@ or to find at run time.
   lowest temperature of the equation of state it follows from central differences of the
   saturated properties. Across the dome of air the temperature runs from the bubble to the dew
   point. An enthalpy outside the range of the equation of state is moved inside and flagged.
+- **Starting values for repeated calls (new in 0.3.5).** A `StateMemory` keeps the last solution
+  and the saturated properties of a series of nearby states, so a program that alternates between
+  several series starts each call from the right one.
 - **Phase data (new in 0.3.0).** Critical and triple points, melting line, the sublimation line of
   carbon dioxide, a saturation-line test, and tables of the phase boundaries that classify a state
   as liquid, gas, two-phase or supercritical.
@@ -82,7 +85,7 @@ Add Gluid to `Cargo.toml`:
 
 ```toml
 [dependencies]
-gluid = { git = "https://github.com/GordonGu1998/Gluid", tag = "v0.3.4" }
+gluid = { git = "https://github.com/GordonGu1998/Gluid", tag = "v0.3.5" }
 ```
 
 The first build compiles about 66 C++ files: roughly 30 seconds on 11 cores and a few minutes on
@@ -166,7 +169,7 @@ let slope = nitrogen
 assert!(slope > 0.0);
 ```
 
-The film fluid properties (new in 0.3.0) take a pressure and a static enthalpy and choose the
+The flow and thermal states (new in 0.3.0) take a pressure and a static enthalpy and choose the
 region themselves. A single-phase state is solved by Newton steps from the last single-phase state
 of the same `AbstractState`, so calls along a smooth field (one state per thread) are several times
 faster than a fresh flash. They agree with it within a relative 1e-7, slightly less closely next to
@@ -190,7 +193,30 @@ let thermal = water.get_thermal_state(2.0e5, enthalpy).unwrap();
 assert_eq!(thermal.temperature_slope, 0.0);
 ```
 
-The saturation lines belong to the two-phase region. Both calls change the current state of the
+A program that alternates between states far apart keeps one `StateMemory` (new in 0.3.5) for each
+series of nearby states. Each call then starts from the last solution of its own series, and a
+thermal state at an unchanged pressure reads the saturated properties back instead of flashing them
+again. The results agree with the plain calls within the tolerance of the iteration. A memory serves
+one fluid only:
+
+```rust
+use gluid::{AbstractState, StateMemory};
+
+let mut nitrogen = AbstractState::new("Nitrogen").unwrap();
+
+// Follow a cold and a hot series of states with one memory each.
+let mut memories = [StateMemory::default(); 2];
+for step in 0..5 {
+    let pressure = 2.0e6 + 1.0e4 * f64::from(step);
+    for (memory, enthalpy) in memories.iter_mut().zip([3.0e5, 6.0e5]) {
+        let flow = nitrogen.get_flow_state_with(memory, pressure, enthalpy, false).unwrap();
+        let thermal = nitrogen.get_thermal_state_with(memory, pressure, enthalpy).unwrap();
+        assert!(flow.density > 0.0 && thermal.temperature > 0.0);
+    }
+}
+```
+
+The saturation lines belong to the two-phase region. All these calls change the current state of the
 `AbstractState`. A failed update of any kind leaves the state as a new one, because CoolProp
 refuses every later update of a state whose flash failed.
 
@@ -264,7 +290,7 @@ An output that was an input of the last update is returned exactly as it was giv
 - Pure and pseudo-pure fluids with the backend `HEOS` only: no mixtures, no humid air, no
   incompressible liquids, no tabular backends, and no REFPROP (its library is proprietary).
 - CoolProp has no viscosity model for 71 of its 136 fluids and no conductivity model for 74. Reading
-  such an output, or a film fluid property that needs it, returns CoolProp's message as an error.
+  such an output, or a flow or thermal state that needs it, returns CoolProp's message as an error.
 - Four input pairs and the fifteen outputs above. Partial derivatives are first order, among the
   four variables above, and for single-phase states only.
 - SI units as plain `f64`; there are no unit types.
